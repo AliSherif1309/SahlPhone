@@ -67,9 +67,35 @@ class SettingsActivity : SahlActivity() {
             setOnCheckedChangeListener { _, on -> p.edit().putBoolean(key, on).apply() }
         })
         sw2(R.string.flip_setting, "flip_silence", true)
+        sw2(R.string.slide_to_answer_setting, "slide_to_answer", true)
+        sw2(R.string.vibrate_connect_setting, "vibrate_connect", true)
+        sw2(R.string.sim_memory_setting, "sim_memory", true)
+        sw2(R.string.post_call_setting, "post_call_card", true)
         sw2(R.string.prayer_callback_setting, "prayer_callback", true)
         sw2(R.string.weekly_setting, "weekly_summary", true)
         sw2(R.string.call_when_free_setting, "call_when_free", true)
+
+        choice(R.string.announce_caller, listOf(
+            "off" to getString(R.string.announce_off),
+            "headset" to getString(R.string.announce_headset),
+            "always" to getString(R.string.announce_always)
+        ), "announce_caller", defaultVal = "off", restart = false)
+
+        val sd = card(R.string.speed_dial)
+        sd.addView(Button(this).apply {
+            text = getString(R.string.speed_dial); typeface = font
+            setOnClickListener { showSpeedDialManager() }
+        })
+        sd.addView(Button(this).apply {
+            text = getString(R.string.export_csv); typeface = font
+            setOnClickListener {
+                val title = "SahlCalls-" + java.time.LocalDate.now() + ".csv"
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/csv").putExtra(Intent.EXTRA_TITLE, title), 50)
+                } catch (e: Exception) { }
+            }
+        })
 
         // Call Guard (in Sahl Tools) and call notes
         val gd = card(R.string.call_guard)
@@ -142,10 +168,71 @@ class SettingsActivity : SahlActivity() {
         return c
     }
 
-    private fun choice(title: Int, options: List<Pair<String, String>>, key: String) {
+    @Deprecated("Activity result")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        val uri = data?.data ?: return
+        if (req != 50 || res != RESULT_OK) return
+        Thread {
+            val list = try { Data.recents(this, 500) } catch (e: Exception) { emptyList() }
+            try {
+                contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w ->
+                    w.write("Date,Time,Name,Number,Type,DurationSec,Note\n")
+                    val df = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                    val tf = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
+                    for (r in list) {
+                        val z = java.time.Instant.ofEpochMilli(r.date).atZone(java.time.ZoneId.systemDefault())
+                        val nm = (Lookup.caller(this, r.number).name ?: r.name ?: "").replace("\"", "\"\"")
+                        val t = when (r.type) {
+                            android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+                            android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
+                            android.provider.CallLog.Calls.REJECTED_TYPE -> "Rejected"
+                            android.provider.CallLog.Calls.BLOCKED_TYPE -> "Blocked"
+                            else -> "Incoming"
+                        }
+                        val note = (CallNotes.get(this, r.number, r.date) ?: "").replace("\"", "\"\"")
+                        w.write("${z.format(df)},${z.format(tf)},\"$nm\",\"${r.number}\",$t,${r.duration},\"$note\"\n")
+                    }
+                }
+                runOnUiThread { Toast.makeText(this, getString(R.string.exported_csv, list.size), Toast.LENGTH_LONG).show() }
+            } catch (e: Exception) { }
+        }.start()
+    }
+
+    private fun showSpeedDialManager() {
+        val digits = ('2'..'9').toList()
+        val labels = digits.map { d ->
+            val s = SpeedDial.get(this, d)
+            if (s == null) "$d  —  ${getString(R.string.empty_slot)}" else "$d  —  ${s.second} (${s.first})"
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(R.string.speed_dial)
+            .setItems(labels) { _, i ->
+                val d = digits[i]
+                if (SpeedDial.get(this, d) != null) {
+                    SpeedDial.clear(this, d)
+                    showSpeedDialManager()
+                } else {
+                    Thread {
+                        val list = try { Data.contacts(this) } catch (e: Exception) { emptyList() }
+                        runOnUiThread {
+                            if (list.isEmpty()) return@runOnUiThread
+                            AlertDialog.Builder(this).setTitle(getString(R.string.assign_speed_dial, d.toString()))
+                                .setItems(list.map { "${it.name} · ${it.number}" }.toTypedArray()) { _, j ->
+                                    SpeedDial.set(this, d, list[j].number, list[j].name)
+                                    showSpeedDialManager()
+                                }.setNegativeButton(R.string.cancel, null).show()
+                        }
+                    }.start()
+                }
+            }
+            .setNegativeButton(R.string.close, null).show()
+    }
+
+    private fun choice(title: Int, options: List<Pair<String, String>>, key: String,
+                       defaultVal: String = "system", restart: Boolean = true) {
         val c = card(title)
         val p = Sahl.prefs(this)
-        val cur = p.getString(key, "system")
+        val cur = p.getString(key, defaultVal)
         val group = RadioGroup(this)
         options.forEachIndexed { i, (value, label) ->
             group.addView(RadioButton(this).apply {
@@ -155,11 +242,12 @@ class SettingsActivity : SahlActivity() {
         }
         group.setOnCheckedChangeListener { _, checkedId ->
             val v = options[checkedId - 1000].first
-            if (v == p.getString(key, "system")) return@setOnCheckedChangeListener
+            if (v == p.getString(key, defaultVal)) return@setOnCheckedChangeListener
             p.edit().putString(key, v).commit()
-            // Restart so the new language / theme applies everywhere
-            finishAffinity()
-            startActivity(Intent(this, MainActivity::class.java))
+            if (restart) {
+                finishAffinity()
+                startActivity(Intent(this, MainActivity::class.java))
+            }
         }
         c.addView(group)
     }

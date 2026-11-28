@@ -101,6 +101,12 @@ object CallNotes {
         return out
     }
 
+    fun allKeys(c: Context): Set<String> {
+        val j = all(c); val out = HashSet<String>()
+        for (k in j.keys()) if (j.optString(k).isNotBlank()) out.add(k.substringBefore('@'))
+        return out
+    }
+
     fun set(c: Context, number: String, date: Long, text: String) {
         val j = all(c)
         if (text.isBlank()) j.remove(key(number, date)) else j.put(key(number, date), text.trim())

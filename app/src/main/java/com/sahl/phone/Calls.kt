@@ -109,9 +109,22 @@ object CallManager {
 
     /** Calls that rang on this phone (incoming), to spot missed ones. */
     val rang = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Call, Boolean>())
+    private val lastState = java.util.WeakHashMap<Call, Int>()
+
+    private fun pulse(c: Context?, ms: Long) {
+        if (c == null || !Sahl.prefs(c).getBoolean("vibrate_connect", true)) return
+        try {
+            val v = c.getSystemService(android.os.Vibrator::class.java) ?: return
+            v.vibrate(android.os.VibrationEffect.createOneShot(ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (e: Exception) { }
+    }
 
     val callback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
+            val prev = lastState.put(call, state)
+            if (state != Call.STATE_RINGING) CallerAnnouncer.stop()
+            if (state == Call.STATE_ACTIVE && (prev == Call.STATE_DIALING || prev == Call.STATE_CONNECTING)) pulse(service, 45L)
+            if (state == Call.STATE_DISCONNECTED && prev == Call.STATE_ACTIVE) pulse(service, 30L)
             service?.let { Lookup.remember(it, call.number(), call.displayName()) }
             if (state == Call.STATE_DISCONNECTED) lastDisconnectCause = call.details?.disconnectCause?.code
             if (calls.none { it.st() == Call.STATE_RINGING }) FlipSilence.stop()
@@ -143,8 +156,13 @@ class SahlInCallService : InCallService() {
         call.registerCallback(CallManager.callback)
         if (call.st() == Call.STATE_RINGING) {
             CallManager.rang.add(call)
-            PrayerSilence.onRinging(this, call)
+            val silenced = PrayerSilence.onRinging(this, call)
             FlipSilence.start(this)
+            if (!silenced) {
+                val n = call.number()
+                val who = Lookup.caller(this, n).name ?: call.displayName() ?: n
+                CallerAnnouncer.announce(this, who)
+            }
         }
         Notifs.update(this)
         // Always bring up the Sahl call screen — Android lets the default phone app do this,
@@ -154,9 +172,22 @@ class SahlInCallService : InCallService() {
     }
 
     override fun onCallRemoved(call: Call) {
+        CallerAnnouncer.stop()
         // Answered call ended → offer a note; missed calls → refresh the widget
         try {
-            if (call.details.connectTimeMillis > 0) CallNotes.offer(this, call.number())
+            val conn = call.details.connectTimeMillis
+            if (conn > 0) {
+                CallNotes.offer(this, call.number())
+                val dur = ((System.currentTimeMillis() - conn) / 1000L).coerceAtLeast(0L)
+                val pm = getSystemService(android.os.PowerManager::class.java)
+                val km = getSystemService(android.app.KeyguardManager::class.java)
+                if (Sahl.prefs(this).getBoolean("post_call_card", true) && call.number().isNotBlank() &&
+                    pm?.isInteractive == true && km?.isKeyguardLocked != true) {
+                    startActivity(Intent(this, PostCallActivity::class.java)
+                        .putExtra("number", call.number()).putExtra("dur", dur)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
             else if (call in CallManager.rang) PrayerMissed.onMissed(this, call.number())
             else if (call.details.callDirection == Call.Details.DIRECTION_OUTGOING) Followup.onUnanswered(this, call)
         } catch (e: Exception) { }
@@ -304,23 +335,34 @@ class CallActionReceiver : BroadcastReceiver() {
 @SuppressLint("MissingPermission")
 object Dialer {
     /** Places a call; [onPlaced] runs only if the call is placed, [done] runs after placement or cancellation. */
-    fun call(a: Activity, number: String, done: () -> Unit = {}, onPlaced: () -> Unit = {}) {
+    fun call(a: Activity, number: String, forceAskSim: Boolean = false, done: () -> Unit = {}, onPlaced: () -> Unit = {}) {
         val n = number.trim()
         if (n.isEmpty()) { done(); return }
         val tm = a.getSystemService(TelecomManager::class.java)
         val accounts: List<PhoneAccountHandle> = try { tm.callCapablePhoneAccounts } catch (e: SecurityException) { emptyList() }
         val defaultAcc = try { tm.getDefaultOutgoingPhoneAccount("tel") } catch (e: Exception) { null }
         if (accounts.size > 1 && defaultAcc == null) {
+            if (!forceAskSim) {
+                val pref = SimMemory.preferred(a, n, accounts)
+                if (pref != null) { place(a, n, pref); onPlaced(); done(); return }
+            }
             val labels = accounts.map { h -> try { tm.getPhoneAccount(h)?.label?.toString() } catch (e: Exception) { null } ?: h.id }
             if (a is SahlActivity) {
                 val items = accounts.mapIndexed { i, h ->
-                    Triple(R.drawable.ic_call, labels[i]) { place(a, n, h); onPlaced(); done() }
+                    Triple(R.drawable.ic_call, labels[i]) {
+                        SimMemory.remember(a, n, h.id)
+                        place(a, n, h); onPlaced(); done()
+                    }
                 }
                 a.sheet(a.getString(R.string.choose_sim), items, onCancel = done)
             } else {
                 var picked = false
                 AlertDialog.Builder(a).setTitle(R.string.choose_sim)
-                    .setItems(labels.toTypedArray()) { _, i -> picked = true; place(a, n, accounts[i]); onPlaced(); done() }
+                    .setItems(labels.toTypedArray()) { _, i ->
+                        picked = true
+                        SimMemory.remember(a, n, accounts[i].id)
+                        place(a, n, accounts[i]); onPlaced(); done()
+                    }
                     .setNegativeButton(R.string.cancel, null)
                     .setOnDismissListener { if (!picked) done() }
                     .show()

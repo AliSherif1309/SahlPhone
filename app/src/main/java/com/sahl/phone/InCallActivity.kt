@@ -39,6 +39,8 @@ class InCallActivity : SahlActivity() {
     private lateinit var avatarImg: ImageView
     private lateinit var avatarBox: FrameLayout
     private lateinit var ringBox: LinearLayout
+    private lateinit var tapRingBox: LinearLayout
+    private lateinit var slideRingView: SlideToAnswerView
     private lateinit var activeBox: LinearLayout
     private lateinit var padBox: LinearLayout
     private lateinit var dtmfTv: TextView
@@ -154,24 +156,29 @@ class InCallActivity : SahlActivity() {
             val other = c?.conferenceableCalls?.firstOrNull()
             if (c != null && other != null) c.conference(other) else c?.mergeConference()
         }
+        toggle2("note", R.drawable.ic_note, R.string.note) { openInCallNote() }
         activeBox.addView(extraRow, LinearLayout.LayoutParams(-1, -2))
         activeBox.addView(bigButton(R.drawable.ic_call_end, col(R.color.danger), R.string.end) { CallManager.primary()?.disconnect() },
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(22) })
         root.addView(activeBox, LinearLayout.LayoutParams(-1, -2))
 
-        // Ringing controls: reply · remind, then decline · answer
+        // Ringing controls: reply · remind, then decline · answer (or slide-to-answer when locked)
         ringBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         val extra = LinearLayout(this).apply { gravity = Gravity.CENTER }
         extra.addView(smallAction(R.drawable.ic_chat, R.string.reply) { replyAndDecline() })
         extra.addView(smallAction(R.drawable.ic_bell, R.string.remind_me) { remindAndDecline() })
         ringBox.addView(extra, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(26) })
-        val big = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        big.addView(bigButton(R.drawable.ic_call_end, col(R.color.danger), R.string.decline) { CallManager.primary()?.reject(false, null) },
+        tapRingBox = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        tapRingBox.addView(bigButton(R.drawable.ic_call_end, col(R.color.danger), R.string.decline) { CallManager.primary()?.reject(false, null) },
             LinearLayout.LayoutParams(0, -2, 1f))
-        big.addView(bigButton(R.drawable.ic_call, col(R.color.ok), R.string.answer) {
+        tapRingBox.addView(bigButton(R.drawable.ic_call, col(R.color.ok), R.string.answer) {
             CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        ringBox.addView(big, LinearLayout.LayoutParams(-1, -2))
+        ringBox.addView(tapRingBox, LinearLayout.LayoutParams(-1, -2))
+        slideRingView = SlideToAnswerView(this,
+            onAnswer = { CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY) },
+            onDecline = { CallManager.primary()?.reject(false, null) })
+        ringBox.addView(slideRingView, LinearLayout.LayoutParams(-1, px(76)).apply { topMargin = px(8) })
         root.addView(ringBox, LinearLayout.LayoutParams(-1, -2))
 
         setContentView(root)
@@ -303,6 +310,12 @@ class InCallActivity : SahlActivity() {
         val st = call.st()
         val ringing = st == Call.STATE_RINGING
         ringBox.visibility = if (ringing) View.VISIBLE else View.GONE
+        if (ringing) {
+            val km = getSystemService(android.app.KeyguardManager::class.java)
+            val useSlide = km?.isKeyguardLocked == true && Sahl.prefs(this).getBoolean("slide_to_answer", true)
+            tapRingBox.visibility = if (useSlide) View.GONE else View.VISIBLE
+            slideRingView.visibility = if (useSlide) View.VISIBLE else View.GONE
+        }
         activeBox.visibility = if (ringing) View.GONE else View.VISIBLE
         prayerTv.visibility = if (ringing && PrayerSilence.silenced === call) View.VISIBLE else View.GONE
         if (st == Call.STATE_SELECT_PHONE_ACCOUNT && askedSim !== call) { askedSim = call; chooseSim(call) }
@@ -401,5 +414,94 @@ class InCallActivity : SahlActivity() {
             Triple(R.drawable.ic_call, labels[i]) { call.phoneAccountSelected(h, false) }
         }
         sheet(getString(R.string.choose_sim), items, onCancel = { call.disconnect() })
+    }
+
+    private fun openInCallNote() {
+        val call = CallManager.primary() ?: return
+        val num = call.number()
+        if (num.isBlank()) return
+        val callTime = call.details.connectTimeMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val et = EditText(this).apply {
+            setText(CallNotes.get(this@InCallActivity, num, callTime) ?: "")
+            hint = getString(R.string.note_hint); typeface = font; minLines = 3
+            setPadding(px(20), px(16), px(20), px(16))
+        }
+        val b = AlertDialog.Builder(this).setTitle(R.string.call_note).setView(et)
+            .setPositiveButton(R.string.save) { _, _ ->
+                val txt = et.text.toString().trim()
+                CallNotes.set(this, num, callTime, txt)
+                if (txt.isNotEmpty()) { noteTv.text = txt; noteTv.visibility = View.VISIBLE }
+            }
+            .setNeutralButton(R.string.copy) { _, _ ->
+                val txt = et.text.toString().trim()
+                if (txt.isNotEmpty()) {
+                    CallNotes.set(this, num, callTime, txt)
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("note", txt))
+                    toast(R.string.copied)
+                }
+            }
+            .setNegativeButton(R.string.save_to_contact) { _, _ ->
+                val txt = et.text.toString().trim()
+                if (txt.isEmpty()) return@setNegativeButton
+                CallNotes.set(this, num, callTime, txt)
+                Thread {
+                    val ref = Data.contactForNumber(this, num)
+                    val ok = ref != null && try {
+                        contentResolver.update(
+                            android.net.Uri.parse("${Sahl.CONTACTS_UNION}/append_note/${ref.first}"),
+                            android.content.ContentValues().apply { put("note", txt) }, null, null
+                        ) > 0
+                    } catch (e: Exception) { false }
+                    runOnUiThread { if (ok) toast(R.string.saved_to_contact) }
+                }.start()
+            }
+        b.show()
+    }
+
+    private inner class SlideToAnswerView(
+        ctx: android.content.Context,
+        private val onAnswer: () -> Unit,
+        private val onDecline: () -> Unit
+    ) : FrameLayout(ctx) {
+        private var startX = 0f
+        private var dx = 0f
+        private var armed = false
+        private val handle = FrameLayout(ctx).apply {
+            background = oval(white); elevation = 4f * dp
+            addView(icon(R.drawable.ic_call, col(R.color.w_right), 26), LayoutParams(px(26), px(26), Gravity.CENTER))
+        }
+
+        init {
+            background = round(0x26FFFFFF, 38f)
+            addView(icon(R.drawable.ic_call_end, col(R.color.danger), 26),
+                LayoutParams(px(26), px(26), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = px(22) })
+            addView(text(getString(R.string.slide_answer_hint), 13f, soft).apply { gravity = Gravity.CENTER },
+                LayoutParams(-1, -2, Gravity.CENTER))
+            addView(icon(R.drawable.ic_call, col(R.color.ok), 26),
+                LayoutParams(px(26), px(26), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = px(22) })
+            addView(handle, LayoutParams(px(62), px(62), Gravity.CENTER))
+        }
+
+        override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+            val max = (width / 2f - px(40)).coerceAtLeast(1f)
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { startX = e.rawX; dx = 0f; armed = false; return true }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    dx = (e.rawX - startX).coerceIn(-max, max)
+                    handle.translationX = dx
+                    val now = kotlin.math.abs(dx) > max * 0.72f
+                    if (now != armed) { armed = now; if (now) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    val th = max * 0.72f
+                    if (e.actionMasked == android.view.MotionEvent.ACTION_UP && kotlin.math.abs(dx) > th) {
+                        if (dx > 0) onAnswer() else onDecline()
+                    }
+                    handle.animate().translationX(0f).setDuration(180).start()
+                }
+            }
+            return true
+        }
     }
 }
