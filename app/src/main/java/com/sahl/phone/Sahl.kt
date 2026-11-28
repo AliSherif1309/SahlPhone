@@ -260,6 +260,19 @@ abstract class SahlActivity : Activity() {
         systemBars(col(R.color.bg), !night)
     }
 
+    override fun setContentView(view: View?) {
+        super.setContentView(view)
+        if (view != null && Build.VERSION.SDK_INT >= 35) {
+            val l = view.paddingLeft; val t = view.paddingTop; val r = view.paddingRight; val b = view.paddingBottom
+            view.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
+                v.setPadding(l + bars.left, t + bars.top, r + bars.right, b + bars.bottom)
+                insets
+            }
+            view.requestApplyInsets()
+        }
+    }
+
     /** Colour the status/navigation bars and pick dark or light icons. */
     @Suppress("DEPRECATION")
     fun systemBars(color: Int, lightIcons: Boolean) {
