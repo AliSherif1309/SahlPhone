@@ -8,7 +8,7 @@ android {
     defaultConfig {
         applicationId = "com.sahl.phone"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         // GitHub Actions run number becomes the version, so every release is newer
         val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionCode = run

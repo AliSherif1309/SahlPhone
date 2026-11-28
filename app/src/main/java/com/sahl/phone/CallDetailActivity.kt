@@ -92,8 +92,9 @@ class CallDetailActivity : SahlActivity() {
         headerSlot.removeAllViews()
         val headActions = if (ref != null) listOf(
             R.drawable.ic_edit to { editContact(ref.first, ref.second) },
+            R.drawable.ic_share to { exportCsv() },
             R.drawable.ic_delete to { deleteAll() }
-        ) else listOf(R.drawable.ic_delete to { deleteAll() })
+        ) else listOf(R.drawable.ic_share to { exportCsv() }, R.drawable.ic_delete to { deleteAll() })
         headerSlot.addView(header("", true, headActions))
 
         val rows = allRows.filter { inPeriod(it.date) }
@@ -301,6 +302,45 @@ class CallDetailActivity : SahlActivity() {
             return
         }
         go(Intent(Intent.ACTION_EDIT, ContactsContract.Contacts.getLookupUri(id, lookup)))
+    }
+
+    private fun exportCsv() {
+        val name = (last?.who?.name ?: number).replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/csv").putExtra(Intent.EXTRA_TITLE, "Calls-$name.csv"), 41)
+        } catch (e: Exception) { }
+    }
+
+    @Deprecated("Activity result")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        val uri = data?.data ?: return
+        if (req != 41 || res != RESULT_OK) return
+        val rows = last?.rows ?: return
+        val whoName = last?.who?.name ?: ""
+        Thread {
+            try {
+                contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w ->
+                    w.write("Date,Time,Name,Number,Type,DurationSec,Note\n")
+                    val df = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                    val tf = DateTimeFormatter.ofPattern("HH:mm:ss")
+                    for (r in rows) {
+                        val z = Instant.ofEpochMilli(r.date).atZone(ZoneId.systemDefault())
+                        val t = when (r.type) {
+                            CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+                            CallLog.Calls.MISSED_TYPE -> "Missed"
+                            CallLog.Calls.REJECTED_TYPE -> "Rejected"
+                            CallLog.Calls.BLOCKED_TYPE -> "Blocked"
+                            else -> "Incoming"
+                        }
+                        val note = (CallNotes.get(this, number, r.date) ?: "").replace("\"", "\"\"")
+                        w.write("${z.format(df)},${z.format(tf)},\"${whoName.replace("\"", "\"\"")}\",\"$number\",$t,${r.duration},\"$note\"\n")
+                    }
+                }
+                runOnUiThread { Toast.makeText(this, getString(R.string.exported_csv, rows.size), Toast.LENGTH_SHORT).show() }
+            } catch (e: Exception) { }
+        }.start()
     }
 
     private fun go(i: Intent) { try { startActivity(i) } catch (e: Exception) { } }

@@ -39,6 +39,7 @@
         <package android:name="com.sahl.contacts" />
         <intent><action android:name="com.sahl.contacts.action.OPEN" /></intent>
         <intent><action android:name="com.sahl.contacts.action.EDIT" /></intent>
+        <intent><action android:name="com.sahl.contacts.action.MY_CARD" /></intent>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
@@ -76,6 +77,9 @@
             android:taskAffinity="com.sahl.phone.call" />
 
         <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".PostCallActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" />
         <activity android:name=".CallDetailActivity" android:exported="true" android:permission="com.sahl.permission.UNION">
             <intent-filter><action android:name="com.sahl.phone.action.DETAILS" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
         </activity>

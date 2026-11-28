@@ -6,8 +6,12 @@ import android.net.Uri
 import android.provider.BlockedNumberContract
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Event
 import android.provider.ContactsContract.CommonDataKinds.GroupMembership
+import android.provider.ContactsContract.CommonDataKinds.Nickname
+import android.provider.ContactsContract.CommonDataKinds.Note
+import android.provider.ContactsContract.CommonDataKinds.Organization
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Groups
@@ -18,11 +22,30 @@ data class Entry(val contactId: Long, val name: String, val number: String, val 
 data class Person(
     val id: Long, val lookup: String, val name: String, val photo: String?,
     val starred: Boolean, val numbers: List<String>,
-    val key: String, val section: String, val digits: String
-)
+    val key: String, val section: String, val digits: String,
+    val company: String? = null, val title: String? = null, val note: String? = null,
+    val email: String? = null, val nickname: String? = null, val searchBlob: String = ""
+) {
+    fun matchReason(words: List<String>, c: Context): String? {
+        if (words.isEmpty() || words.all { key.contains(it) }) return null
+        val fields = listOf(
+            R.string.match_company to company,
+            R.string.match_title to title,
+            R.string.match_nick to nickname,
+            R.string.match_email to email,
+            R.string.match_note to note
+        )
+        for ((lbl, raw) in fields) {
+            if (raw.isNullOrBlank()) continue
+            val norm = Norm.text(raw)
+            if (words.all { norm.contains(it) }) return "${c.getString(lbl)}: ${raw.trim().replace('\n', ' ')}"
+        }
+        return null
+    }
+}
 
 data class Recent(val ids: List<Long>, val number: String, val name: String?, val type: Int, val date: Long,
-                  val duration: Long, val count: Int)
+                  val duration: Long, val count: Int, val accountId: String? = null)
 
 object Data {
     private const val T9 = "22233344455566677778889999"
@@ -59,6 +82,29 @@ object Data {
                 if (l.none { x -> Norm.phoneKey(x) == Norm.phoneKey(n) }) l.add(n)
             }
         }
+        val companies = HashMap<Long, String>()
+        val titles = HashMap<Long, String>()
+        val notes = HashMap<Long, String>()
+        val emails = HashMap<Long, String>()
+        val nicks = HashMap<Long, String>()
+        cr.query(ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data.CONTACT_ID, ContactsContract.Data.MIMETYPE, ContactsContract.Data.DATA1, ContactsContract.Data.DATA4),
+            "${ContactsContract.Data.MIMETYPE} IN (?,?,?,?)",
+            arrayOf(Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Nickname.CONTENT_ITEM_TYPE), null)?.use {
+            while (it.moveToNext()) {
+                val cid = it.getLong(0)
+                val v1 = it.getString(2)?.takeIf { s -> s.isNotBlank() }
+                when (it.getString(1)) {
+                    Organization.CONTENT_ITEM_TYPE -> {
+                        if (v1 != null && cid !in companies) companies[cid] = v1
+                        it.getString(3)?.takeIf { s -> s.isNotBlank() }?.let { t -> if (cid !in titles) titles[cid] = t }
+                    }
+                    Note.CONTENT_ITEM_TYPE -> if (v1 != null && cid !in notes) notes[cid] = v1
+                    Email.CONTENT_ITEM_TYPE -> if (v1 != null) emails[cid] = emails[cid]?.let { prev -> "$prev, $v1" } ?: v1
+                    Nickname.CONTENT_ITEM_TYPE -> if (v1 != null && cid !in nicks) nicks[cid] = v1
+                }
+            }
+        }
         val out = ArrayList<Person>()
         cr.query(Contacts.CONTENT_URI,
             arrayOf(Contacts._ID, Contacts.LOOKUP_KEY, Contacts.DISPLAY_NAME_PRIMARY, Contacts.PHOTO_THUMBNAIL_URI, Contacts.STARRED),
@@ -69,8 +115,10 @@ object Data {
                 val name = it.getString(2)?.takeIf { s -> s.isNotBlank() } ?: n.firstOrNull() ?: continue
                 val sec = Norm.section(name)
                 val dig = n.joinToString(" ") { x -> Norm.digits(x) + " " + Norm.phoneKey(x) }
+                val comp = companies[id]; val tit = titles[id]; val nt = notes[id]; val em = emails[id]; val nk = nicks[id]
+                val blob = Norm.text(listOfNotNull(comp, tit, nt, em, nk).joinToString(" "))
                 out.add(Person(id, it.getString(1) ?: "", name, it.getString(3), it.getInt(4) == 1, n,
-                    Norm.text(name), sec, dig))
+                    Norm.text(name), sec, dig, comp, tit, nt, em, nk, blob))
             }
         }
         out.sortWith(compareBy<Person>({ Norm.group(it.section) }, { it.key }))
@@ -147,17 +195,18 @@ object Data {
         val out = ArrayList<Recent>()
         c.contentResolver.query(CallLog.Calls.CONTENT_URI,
             arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.TYPE,
-                CallLog.Calls.DATE, CallLog.Calls.DURATION),
+                CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.PHONE_ACCOUNT_ID),
             null, null, CallLog.Calls.DATE + " DESC")?.use {
             while (it.moveToNext() && out.size < limit) {
                 val id = it.getLong(0); val num = it.getString(1) ?: ""; val type = it.getInt(3); val dur = it.getLong(5)
+                val accId = it.getString(6)
                 val last = out.lastOrNull()
                 // Group back-to-back calls from the same number of the same kind
                 if (last != null && Norm.phoneKey(last.number) == Norm.phoneKey(num) && last.type == type &&
                     (type != CallLog.Calls.OUTGOING_TYPE || (last.duration > 0) == (dur > 0))) {
                     out[out.size - 1] = last.copy(ids = last.ids + id, count = last.count + 1)
                 } else out.add(Recent(listOf(id), num, it.getString(2)?.takeIf { s -> s.isNotBlank() }, type,
-                    it.getLong(4), dur, 1))
+                    it.getLong(4), dur, 1, accId))
             }
         }
         return out

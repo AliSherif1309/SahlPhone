@@ -41,11 +41,10 @@ class MainActivity : SahlActivity() {
     private var contactQuery = ""
     private var recents: List<Recent> = emptyList()
     private var typed = ""
-    private var missedOnly = false
+    private var recentFilter = 0               // 0 all · 1 missed · 2 unreturned · 3 with notes · 4 unknown · 5 SIM1 · 6 SIM2 · 7 blocked
     private var recentQuery = ""
     private var dateFilter = 0                 // 0 any · 1 today · 2 yesterday · 3 last 7 days · 4 last 30 days · 5 picked day
     private var pickedDay: LocalDate? = null
-    private var blockedView = false
     private var stopped: List<Guard.Stopped> = emptyList()
     private var renderedMissed = -1
     private var weekHasCalls = false
@@ -244,7 +243,7 @@ class MainActivity : SahlActivity() {
                 recents = cached
                 renderTabs()
                 if (tab == 0) refreshPad()
-                if (tab == 1 && !blockedView) {
+                if (tab == 1 && recentFilter != 7) {
                     if (refreshRecents != null) refreshRecents?.invoke(false) else show()
                 }
             }
@@ -264,7 +263,7 @@ class MainActivity : SahlActivity() {
                 val visualChange = !sameRecents(r, recents) || savedChanged
                 recents = r
                 if (missedCount(r) != renderedMissed) renderTabs()
-                if (tab == 1 && !blockedView) {
+                if (tab == 1 && recentFilter != 7) {
                     if (refreshRecents != null) {
                         if (changed || savedChanged) refreshRecents?.invoke(savedChanged)
                     } else {
@@ -292,7 +291,7 @@ class MainActivity : SahlActivity() {
                 when {
                     tab == 0 -> refreshPad()
                     tab == 2 && peopleChanged -> show()
-                    tab == 1 && blockedView && stoppedChanged -> show()
+                    tab == 1 && recentFilter == 7 && stoppedChanged -> show()
                 }   // never rebuild the keypad
                 MissedWidget.refresh(this)
             }
@@ -306,7 +305,9 @@ class MainActivity : SahlActivity() {
         when (tab) { 0 -> keypad(); 1 -> recentsView(); else -> contactsView() }
     }
 
-    private fun call(n: String, onPlaced: () -> Unit = {}) { if (n.isNotBlank()) Dialer.call(this, n, onPlaced = onPlaced) }
+    private fun call(n: String, forceAskSim: Boolean = false, onPlaced: () -> Unit = {}) {
+        if (n.isNotBlank()) Dialer.call(this, n, forceAskSim = forceAskSim, onPlaced = onPlaced)
+    }
     private fun sms(n: String) = go(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(n))))
 
     private fun addContactWithNumber(number: String, name: String? = null) {
@@ -359,7 +360,11 @@ class MainActivity : SahlActivity() {
             addBtn.visibility = if (typed.isNotBlank() && exact == null) View.VISIBLE else View.INVISIBLE
             when {
                 exact != null -> {
-                    hint.text = exact.name
+                    val simBadge = try {
+                        val tm = getSystemService(TelecomManager::class.java)
+                        SimMemory.badge(this, typed, tm.callCapablePhoneAccounts)
+                    } catch (e: Exception) { null }
+                    hint.text = listOfNotNull(exact.name, simBadge).joinToString("  ·  ")
                     hint.setTextColor(col(R.color.sub))
                     hint.setOnClickListener(null); hint.isClickable = false
                 }
@@ -388,6 +393,23 @@ class MainActivity : SahlActivity() {
                     orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = oval(col(R.color.tonal))
                     setOnClickListener { typed += ch; performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); refreshPad() }
                     if (ch == '0') setOnLongClickListener { typed += "+"; refreshPad(); true }
+                    if (ch in '2'..'9') setOnLongClickListener {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        val slot = SpeedDial.get(this@MainActivity, ch)
+                        if (slot != null) {
+                            call(slot.first)
+                        } else {
+                            if (contacts.isEmpty()) toast(R.string.no_contacts)
+                            else AlertDialog.Builder(this@MainActivity)
+                                .setTitle(getString(R.string.assign_speed_dial, ch.toString()))
+                                .setItems(contacts.map { "${it.name} · ${it.number}" }.toTypedArray()) { _, idx ->
+                                    SpeedDial.set(this@MainActivity, ch, contacts[idx].number, contacts[idx].name)
+                                    toast(R.string.save)
+                                }
+                                .setNegativeButton(R.string.cancel, null).show()
+                        }
+                        true
+                    }
                 }.press(circle = true)
                 k.addView(text(ch.toString(), 26f, col(R.color.text)).apply { gravity = Gravity.CENTER })
                 k.addView(text(letters[ch] ?: " ", 9f, col(R.color.sub)).apply { gravity = Gravity.CENTER; letterSpacing = 0.15f })
@@ -402,7 +424,12 @@ class MainActivity : SahlActivity() {
         actions.addView(iconButton(R.drawable.ic_call, col(R.color.ok), 0xFFFFFFFF.toInt(), 64, 28) {
             if (typed.isEmpty()) { typed = recents.firstOrNull { r -> r.type == CallLog.Calls.OUTGOING_TYPE }?.number ?: ""; refreshPad() }
             else call(typed) { typed = ""; refreshPad() }
-        }.apply { elevation = 4f * dp })
+        }.apply {
+            elevation = 4f * dp
+            setOnLongClickListener {
+                if (typed.isNotBlank()) { call(typed, forceAskSim = true) { typed = ""; refreshPad() }; true } else false
+            }
+        })
         val back = LinearLayout(this).apply { gravity = Gravity.CENTER }
         back.addView(iconButton(R.drawable.ic_backspace, 0, col(R.color.sub), 52, 22) { typed = typed.dropLast(1); refreshPad() }.apply {
             setOnLongClickListener { typed = ""; refreshPad(); true }
@@ -420,17 +447,25 @@ class MainActivity : SahlActivity() {
     private fun recentsView() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val chips = LinearLayout(this).apply { setPadding(px(16), px(2), px(16), px(6)) }
-        fun chip(label: Int, on: Boolean, go: () -> Unit) = chips.addView(text(getString(label), 13f,
+        fun chip(label: String, on: Boolean, go: () -> Unit) = chips.addView(text(label, 13f,
             if (on) 0xFFFFFFFF.toInt() else col(R.color.text), on).apply {
             background = round(if (on) col(R.color.emerald) else col(R.color.tonal), 18f)
             setPadding(px(16), px(8), px(16), px(8)); setOnClickListener { go() }
         }.press(18f), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
-        chip(R.string.all, !missedOnly && !blockedView) { missedOnly = false; blockedView = false; show() }
-        chip(R.string.missed, missedOnly) { missedOnly = true; blockedView = false; show() }
+        chip(getString(R.string.all), recentFilter == 0) { recentFilter = 0; show() }
+        chip(getString(R.string.missed), recentFilter == 1) { recentFilter = 1; show() }
+        chip(getString(R.string.unreturned), recentFilter == 2) { recentFilter = 2; show() }
+        chip(getString(R.string.with_notes), recentFilter == 3) { recentFilter = 3; show() }
+        chip(getString(R.string.unknown), recentFilter == 4) { recentFilter = 4; show() }
+        val simCount = try { getSystemService(TelecomManager::class.java).callCapablePhoneAccounts.size } catch (e: Exception) { 0 }
+        if (simCount >= 2) {
+            chip(getString(R.string.sim_n, 1), recentFilter == 5) { recentFilter = 5; show() }
+            chip(getString(R.string.sim_n, 2), recentFilter == 6) { recentFilter = 6; show() }
+        }
         markRecentsSeen()
-        if (Guard.installed(this)) chip(R.string.stopped, blockedView) { blockedView = true; missedOnly = false; show() }
-        box.addView(chips)
-        if (blockedView) { stoppedView(box); content.addView(box); return }
+        if (Guard.installed(this)) chip(getString(R.string.stopped), recentFilter == 7) { recentFilter = 7; show() }
+        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        if (recentFilter == 7) { stoppedView(box); content.addView(box); return }
         // Date filter chips
         val dates = LinearLayout(this).apply { setPaddingRelative(px(16), 0, px(16), px(6)) }
         fun dchip(label: String, on: Boolean, go: () -> Unit) = dates.addView(text(label, 12f,
@@ -455,7 +490,7 @@ class MainActivity : SahlActivity() {
         if (recentQuery.isNotEmpty()) searchEt.setText(recentQuery)
         box.addView(search, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), 0, px(16), px(6)) })
         val lv = ListView(this).apply { divider = null; selector = android.graphics.drawable.ColorDrawable(0); clipToPadding = false; setPadding(0, 0, 0, px(12)) }
-        val week = if (!missedOnly && dateFilter == 0) weekCard() else null
+        val week = if (recentFilter == 0 && dateFilter == 0) weekCard() else null
         if (week != null) lv.addHeaderView(FrameLayout(this).apply { addView(week, FrameLayout.LayoutParams(-1, -2)) }, null, false)
         box.addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
         content.addView(box)
@@ -476,18 +511,44 @@ class MainActivity : SahlActivity() {
     /** Recents filtered by chip and by search (name, number or a note you wrote on a call). */
     private fun filteredRecents(): List<Recent> {
         val today = LocalDate.now()
-        val base = recents.filter { !missedOnly || it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE }
-            .filter { r ->
-                val d = dayOf(r.date)
-                when (dateFilter) {
-                    1 -> d == today
-                    2 -> d == today.minusDays(1)
-                    3 -> !d.isBefore(today.minusDays(6))
-                    4 -> !d.isBefore(today.minusDays(29))
-                    5 -> d == pickedDay
-                    else -> true
-                }
+        val noteAllKeys = if (recentFilter == 3) CallNotes.allKeys(this) else emptySet()
+        val simIds = if (recentFilter == 5 || recentFilter == 6) {
+            try { getSystemService(TelecomManager::class.java).callCapablePhoneAccounts.map { it.id } } catch (e: Exception) { emptyList() }
+        } else emptyList()
+        val unreturnedKeys = if (recentFilter == 2) {
+            val latestOut = HashMap<String, Long>()
+            for (r in recents) if (r.type == CallLog.Calls.OUTGOING_TYPE && r.number.isNotBlank()) {
+                val k = Norm.phoneKey(r.number)
+                latestOut[k] = maxOf(latestOut[k] ?: 0L, r.date)
             }
+            recents.filter {
+                (it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE) &&
+                    it.number.isNotBlank() && it.date > (latestOut[Norm.phoneKey(it.number)] ?: 0L)
+            }.map { Norm.phoneKey(it.number) }.toSet()
+        } else emptySet()
+
+        val base = recents.filter { r ->
+            when (recentFilter) {
+                1 -> r.type == CallLog.Calls.MISSED_TYPE || r.type == CallLog.Calls.REJECTED_TYPE
+                2 -> (r.type == CallLog.Calls.MISSED_TYPE || r.type == CallLog.Calls.REJECTED_TYPE) &&
+                    r.number.isNotBlank() && Norm.phoneKey(r.number) in unreturnedKeys
+                3 -> r.number.isNotBlank() && Norm.phoneKey(r.number) in noteAllKeys
+                4 -> r.number.isNotBlank() && !Lookup.caller(this, r.number).saved
+                5 -> simIds.getOrNull(0)?.let { id -> r.accountId == id } ?: false
+                6 -> simIds.getOrNull(1)?.let { id -> r.accountId == id } ?: false
+                else -> true
+            }
+        }.filter { r ->
+            val d = dayOf(r.date)
+            when (dateFilter) {
+                1 -> d == today
+                2 -> d == today.minusDays(1)
+                3 -> !d.isBefore(today.minusDays(6))
+                4 -> !d.isBefore(today.minusDays(29))
+                5 -> d == pickedDay
+                else -> true
+            }
+        }
         val q = recentQuery.trim()
         if (q.isEmpty()) return base
         val words = Norm.text(q).split(' ').filter { it.isNotBlank() }
@@ -527,12 +588,12 @@ class MainActivity : SahlActivity() {
                 time(r.date) + (if (unanswered) "  ·  " + getString(R.string.didnt_answer) else "") +
                 (if (unsavedName) "  ·  " + getString(R.string.not_saved) else "")
             val row = personRow(title, subText, if (missed) col(R.color.danger) else col(R.color.text), name ?: "#", null, ic, color)
-            if (unsavedName && r.number.isNotBlank()) row.addView(iconButton(R.drawable.ic_person_add, 0, col(R.color.gold), 40, 20) {
-                go(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)
-                    .putExtra(ContactsContract.Intents.Insert.PHONE, r.number)
-                    .putExtra(ContactsContract.Intents.Insert.NAME, name)
-                    .apply { if (packageInstalled("com.sahl.contacts")) setPackage("com.sahl.contacts") })
-            })
+            if (!saved && r.number.isNotBlank()) {
+                row.addView(iconButton(R.drawable.ic_whatsapp, 0, col(R.color.emerald), 38, 19) { whatsapp(r.number) })
+                row.addView(iconButton(R.drawable.ic_person_add, 0, col(R.color.gold), 38, 19) {
+                    addContactWithNumber(r.number, name)
+                })
+            }
             if (r.number.isNotBlank()) row.addView(iconButton(R.drawable.ic_call, 0, col(R.color.emerald), 44, 22) { call(r.number) })
             row.setOnClickListener { if (r.number.isNotBlank()) startActivity(Intent(this@MainActivity, CallDetailActivity::class.java).putExtra("number", r.number)) }
             row.setOnLongClickListener { recentMenu(r, name, saved); true }
@@ -645,6 +706,7 @@ class MainActivity : SahlActivity() {
         items.addAll(listOf(
             Triple(R.drawable.ic_call, getString(R.string.call)) { call(r.number) },
             Triple(R.drawable.ic_chat, getString(R.string.message)) { sms(r.number) },
+            Triple(R.drawable.ic_whatsapp, getString(R.string.whatsapp)) { whatsapp(r.number) },
             Triple(R.drawable.ic_bell, getString(R.string.remind_me)) { remind(r.number, name) },
             Triple(R.drawable.ic_copy, getString(R.string.copy)) {
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", r.number)); toast(R.string.copied)
@@ -862,7 +924,7 @@ class MainActivity : SahlActivity() {
             val inGroup = if (smart) null else gfKey?.let { t -> groups[t]?.flatMap { members[it] ?: emptySet() }?.toSet() ?: emptySet() }
             shown = visibleAll.filter { p ->
                 (inGroup == null || p.id in inGroup) && (!smart || smartMatch(gfKey!!, p)) &&
-                    (words.isEmpty() || words.all { w -> p.key.contains(w) } || (dq.length >= 3 && p.digits.contains(dq)))
+                    (words.isEmpty() || words.all { w -> p.key.contains(w) || p.searchBlob.contains(w) } || (dq.length >= 3 && p.digits.contains(dq)))
             }
             val showTop = contactQuery.isBlank() && groupFilter == null
             for (i in 0 until top.childCount) top.getChildAt(i).visibility = if (showTop) View.VISIBLE else View.GONE
@@ -898,7 +960,16 @@ class MainActivity : SahlActivity() {
 
         val (search, et) = searchBox(getString(R.string.search)) { contactQuery = it; filter() }
         if (contactQuery.isNotEmpty()) et.setText(contactQuery)
-        box.addView(search, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(2), px(16), px(6)) })
+        if (packageInstalled("com.sahl.contacts")) {
+            val searchRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            searchRow.addView(search, LinearLayout.LayoutParams(0, -2, 1f))
+            searchRow.addView(iconButton(R.drawable.ic_qr, col(R.color.tonal), col(R.color.emerald), 44, 22) {
+                go(Intent("com.sahl.contacts.action.MY_CARD").setPackage("com.sahl.contacts"))
+            }.apply { (layoutParams as LinearLayout.LayoutParams).marginStart = px(8) })
+            box.addView(searchRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(2), px(16), px(6)) })
+        } else {
+            box.addView(search, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(2), px(16), px(6)) })
+        }
         box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
         box.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         container.addView(box, FrameLayout.LayoutParams(-1, -1))
@@ -954,8 +1025,11 @@ class MainActivity : SahlActivity() {
             h.av.background = oval(avatarColor(p.name))
             h.letter.text = initial(p.name)
             h.name.text = p.name
-            h.sub.text = p.numbers.firstOrNull() ?: ""
-            h.sub.visibility = if (p.numbers.isEmpty()) View.GONE else View.VISIBLE
+            val words = if (contactQuery.isNotBlank()) Norm.text(contactQuery).split(' ').filter { it.isNotBlank() } else emptyList()
+            val reason = if (words.isNotEmpty()) p.matchReason(words, this@MainActivity) else null
+            h.sub.text = reason ?: (p.numbers.firstOrNull() ?: "")
+            h.sub.setTextColor(if (reason != null) col(R.color.emerald) else col(R.color.sub))
+            h.sub.visibility = if (h.sub.text.isEmpty()) View.GONE else View.VISIBLE
             h.star.visibility = if (p.starred) View.VISIBLE else View.GONE
             Thumbs.load(this@MainActivity, p.photo, h.iv, h.letter)
             return outer
