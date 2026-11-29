@@ -178,7 +178,7 @@ class InCallActivity : SahlActivity() {
         slideRingView = SlideToAnswerView(this,
             onAnswer = { CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY) },
             onDecline = { CallManager.primary()?.reject(false, null) })
-        ringBox.addView(slideRingView, LinearLayout.LayoutParams(-1, px(76)).apply { topMargin = px(8) })
+        ringBox.addView(slideRingView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
         root.addView(ringBox, LinearLayout.LayoutParams(-1, -2))
 
         setContentView(root)
@@ -285,6 +285,7 @@ class InCallActivity : SahlActivity() {
         if (call == null) {
             val busy = CallManager.lastDisconnectCause == android.telecom.DisconnectCause.BUSY
             statusTv.text = getString(if (busy) R.string.busy else R.string.ended)
+            ringBox.visibility = View.GONE
             prox?.release()
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             main.removeCallbacks(finishTask)
@@ -463,45 +464,54 @@ class InCallActivity : SahlActivity() {
         ctx: android.content.Context,
         private val onAnswer: () -> Unit,
         private val onDecline: () -> Unit
-    ) : FrameLayout(ctx) {
+    ) : LinearLayout(ctx) {
         private var startX = 0f
         private var dx = 0f
         private var armed = false
         private val handle = FrameLayout(ctx).apply {
             background = oval(white); elevation = 4f * dp
-            addView(icon(R.drawable.ic_call, col(R.color.w_right), 26), LayoutParams(px(26), px(26), Gravity.CENTER))
+            addView(icon(R.drawable.ic_call, col(R.color.w_right), 26), FrameLayout.LayoutParams(px(26), px(26), Gravity.CENTER))
+        }
+        private val track = FrameLayout(ctx).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            background = round(0x26FFFFFF, 38f)
+            addView(icon(R.drawable.ic_call_end, col(R.color.danger), 26),
+                FrameLayout.LayoutParams(px(26), px(26), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = px(22) })
+            addView(text("‹‹", 16f, 0x66FFFFFF).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = px(64) })
+            addView(text("››", 16f, 0x66FFFFFF).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = px(64) })
+            addView(icon(R.drawable.ic_call, col(R.color.ok), 26),
+                FrameLayout.LayoutParams(px(26), px(26), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = px(22) })
+            addView(handle, FrameLayout.LayoutParams(px(62), px(62), Gravity.CENTER))
         }
 
         init {
-            background = round(0x26FFFFFF, 38f)
-            addView(icon(R.drawable.ic_call_end, col(R.color.danger), 26),
-                LayoutParams(px(26), px(26), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = px(22) })
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             addView(text(getString(R.string.slide_answer_hint), 13f, soft).apply { gravity = Gravity.CENTER },
-                LayoutParams(-1, -2, Gravity.CENTER))
-            addView(icon(R.drawable.ic_call, col(R.color.ok), 26),
-                LayoutParams(px(26), px(26), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = px(22) })
-            addView(handle, LayoutParams(px(62), px(62), Gravity.CENTER))
-        }
-
-        override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
-            val max = (width / 2f - px(40)).coerceAtLeast(1f)
-            when (e.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> { startX = e.rawX; dx = 0f; armed = false; return true }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    dx = (e.rawX - startX).coerceIn(-max, max)
-                    handle.translationX = dx
-                    val now = kotlin.math.abs(dx) > max * 0.72f
-                    if (now != armed) { armed = now; if (now) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                }
-                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                    val th = max * 0.72f
-                    if (e.actionMasked == android.view.MotionEvent.ACTION_UP && kotlin.math.abs(dx) > th) {
-                        if (dx > 0) onAnswer() else onDecline()
+                LayoutParams(-1, -2).apply { bottomMargin = px(10) })
+            addView(track, LayoutParams(-1, px(76)))
+            track.setOnTouchListener { v, e ->
+                val max = (v.width / 2f - px(40)).coerceAtLeast(1f)
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { startX = e.rawX; dx = 0f; armed = false }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        dx = (e.rawX - startX).coerceIn(-max, max)
+                        handle.translationX = dx
+                        val now = kotlin.math.abs(dx) > max * 0.72f
+                        if (now != armed) { armed = now; if (now) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
                     }
-                    handle.animate().translationX(0f).setDuration(180).start()
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        val th = max * 0.72f
+                        if (e.actionMasked == android.view.MotionEvent.ACTION_UP && kotlin.math.abs(dx) > th) {
+                            if (dx > 0) onAnswer() else onDecline()
+                        }
+                        handle.animate().translationX(0f).setDuration(180).start()
+                    }
                 }
+                true
             }
-            return true
         }
     }
 }
