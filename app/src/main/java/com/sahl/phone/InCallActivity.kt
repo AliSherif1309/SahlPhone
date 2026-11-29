@@ -70,7 +70,7 @@ class InCallActivity : SahlActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(col(R.color.w_left), col(R.color.w_right)))
-            setPadding(px(24), px(48), px(24), px(36))
+            setPadding(px(24), px(16), px(24), px(20))
         }
         prayerTv = pill(getString(R.string.silenced_prayer)).apply { visibility = View.GONE }
         root.addView(prayerTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(16) })
