@@ -87,6 +87,7 @@ class MainActivity : SahlActivity() {
             Updater.dailyCheck(this)
             Updater.checkOnStart(this)
             WeeklySummary.schedule(this)
+            PrayerSilence.refreshAsync(this)
             if (!crashOpen && !granted()) askPermissions()
         }
     }

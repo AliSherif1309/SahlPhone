@@ -55,10 +55,25 @@ class ReminderReceiver : BroadcastReceiver() {
 object PrayerSilence {
     /** The call that was silenced for prayer (shown on the call screen). */
     var silenced: android.telecom.Call? = null
+    @Volatile private var cachedTimes: List<Long> = emptyList()
+    @Volatile private var cachedAt = 0L
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     fun enabled(c: Context) = Sahl.prefs(c).getBoolean("prayer_silence", false)
     fun minutes(c: Context) = Sahl.prefs(c).getInt("prayer_minutes", 20)
     fun allowFavorites(c: Context) = Sahl.prefs(c).getBoolean("prayer_allow_fav", true)
     fun autoReply(c: Context) = Sahl.prefs(c).getBoolean("prayer_auto_reply", false)
+
+    fun refreshAsync(c: Context) {
+        val app = c.applicationContext
+        io.execute {
+            val times = prayerTimes(app)
+            if (times.isNotEmpty()) {
+                cachedTimes = times
+                cachedAt = System.currentTimeMillis()
+            }
+        }
+    }
 
     /** True if Sahl Adhan is installed and answering. */
     fun available(c: Context) = prayerTimes(c).isNotEmpty()
@@ -75,11 +90,12 @@ object PrayerSilence {
         return out
     }
 
-    /** Is "now" inside a prayer window (adhan time .. + minutes)? */
+    /** Is "now" inside a prayer window (adhan time .. + minutes)? Uses cached prayer times without blocking the main thread. */
     fun inPrayer(c: Context, now: Long = System.currentTimeMillis()): Boolean {
         if (!enabled(c)) return false
+        if (now - cachedAt > 30 * 60_000L) refreshAsync(c)
         val win = minutes(c) * 60_000L
-        return prayerTimes(c).any { now >= it && now < it + win }
+        return cachedTimes.any { now >= it && now < it + win }
     }
 
     /** Called when a call starts ringing. Returns true if it was silenced. */

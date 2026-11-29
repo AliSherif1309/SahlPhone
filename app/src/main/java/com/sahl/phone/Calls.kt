@@ -20,6 +20,7 @@ import android.os.Looper
 import android.provider.ContactsContract.PhoneLookup
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.CallEndpoint
 import android.telecom.InCallService
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
@@ -65,19 +66,26 @@ object Lookup {
         else org.json.JSONObject(Sahl.prefs(c).getString("fetched_names", "{}")).optString(k).ifEmpty { null }
     } catch (e: Exception) { null }
 
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     fun remember(c: Context, number: String, name: String?) {
         if (number.isBlank() || name.isNullOrBlank()) return
         val cur = cache[number]
         if (cur != null && cur.name == null) cache[number] = Caller(name, cur.photo, false)
         val k = Norm.phoneKey(number)
-        if (k.isNotEmpty()) try {
-            val prefs = Sahl.prefs(c)
-            val obj = org.json.JSONObject(prefs.getString("fetched_names", "{}"))
-            if (obj.optString(k) != name) {
-                obj.put(k, name)
-                prefs.edit().putString("fetched_names", obj.toString()).apply()
+        if (k.isNotEmpty()) {
+            val app = c.applicationContext
+            io.execute {
+                try {
+                    val prefs = Sahl.prefs(app)
+                    val obj = org.json.JSONObject(prefs.getString("fetched_names", "{}"))
+                    if (obj.optString(k) != name) {
+                        obj.put(k, name)
+                        prefs.edit().putString("fetched_names", obj.toString()).apply()
+                    }
+                } catch (e: Exception) { }
             }
-        } catch (e: Exception) { }
+        }
     }
 
     fun clearUnsaved() {
@@ -101,8 +109,61 @@ object CallManager {
     val calls = mutableListOf<Call>()
     val listeners = mutableSetOf<() -> Unit>()
     var service: SahlInCallService? = null
+    @Suppress("DEPRECATION")
     var audio: CallAudioState? = null
+    var endpoint: CallEndpoint? = null
+    var availableEndpoints: List<CallEndpoint> = emptyList()
+    var muted: Boolean = false
     var lastDisconnectCause: Int? = null
+
+    @Suppress("DEPRECATION")
+    fun isMuted(): Boolean = if (Build.VERSION.SDK_INT >= 34) muted else audio?.isMuted == true
+
+    @Suppress("DEPRECATION")
+    fun isSpeaker(): Boolean = if (Build.VERSION.SDK_INT >= 34) endpoint?.endpointType == CallEndpoint.TYPE_SPEAKER
+        else audio?.route == CallAudioState.ROUTE_SPEAKER
+
+    @Suppress("DEPRECATION")
+    fun isBluetooth(): Boolean = if (Build.VERSION.SDK_INT >= 34) endpoint?.endpointType == CallEndpoint.TYPE_BLUETOOTH
+        else audio?.route == CallAudioState.ROUTE_BLUETOOTH
+
+    @Suppress("DEPRECATION")
+    fun isEarpiece(): Boolean = if (Build.VERSION.SDK_INT >= 34) endpoint == null || endpoint?.endpointType == CallEndpoint.TYPE_EARPIECE
+        else audio == null || audio?.route == CallAudioState.ROUTE_EARPIECE
+
+    @Suppress("DEPRECATION")
+    fun hasBluetooth(): Boolean = if (Build.VERSION.SDK_INT >= 34) availableEndpoints.any { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+        else audio != null && (audio!!.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0
+
+    @Suppress("DEPRECATION")
+    fun toggleSpeaker() {
+        val svc = service ?: return
+        if (Build.VERSION.SDK_INT >= 34) {
+            val targetType = if (isSpeaker()) CallEndpoint.TYPE_WIRED_HEADSET else CallEndpoint.TYPE_SPEAKER
+            val target = availableEndpoints.firstOrNull { it.endpointType == targetType }
+                ?: if (isSpeaker()) availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_EARPIECE } else null
+            if (target != null) svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+        } else {
+            val route = audio?.route ?: CallAudioState.ROUTE_EARPIECE
+            svc.setAudioRoute(if (route == CallAudioState.ROUTE_SPEAKER) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_SPEAKER)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun toggleBluetooth() {
+        val svc = service ?: return
+        if (Build.VERSION.SDK_INT >= 34) {
+            val target = if (isBluetooth()) {
+                availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_WIRED_HEADSET || it.endpointType == CallEndpoint.TYPE_EARPIECE }
+            } else {
+                availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+            }
+            if (target != null) svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+        } else {
+            val route = audio?.route ?: 0
+            svc.setAudioRoute(if (route == CallAudioState.ROUTE_BLUETOOTH) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_BLUETOOTH)
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
 
     fun changed() = main.post { listeners.toList().forEach { it() }; service?.let { Notifs.update(it) } }
@@ -147,6 +208,11 @@ object CallManager {
 }
 
 class SahlInCallService : InCallService() {
+    override fun onCreate() {
+        super.onCreate()
+        PrayerSilence.refreshAsync(this)
+    }
+
     override fun onCallAdded(call: Call) {
         if (call.st() == Call.STATE_DISCONNECTED || call.st() == Call.STATE_DISCONNECTING) return
         CallManager.lastDisconnectCause = null
@@ -183,9 +249,26 @@ class SahlInCallService : InCallService() {
                 val km = getSystemService(android.app.KeyguardManager::class.java)
                 if (Sahl.prefs(this).getBoolean("post_call_card", true) && call.number().isNotBlank() &&
                     pm?.isInteractive == true && km?.isKeyguardLocked != true) {
-                    startActivity(Intent(this, PostCallActivity::class.java)
+                    val postIntent = Intent(this, PostCallActivity::class.java)
                         .putExtra("number", call.number()).putExtra("dur", dur)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val launched = if (InCallActivity.isForeground) {
+                        try { startActivity(postIntent); true } catch (e: Exception) { false }
+                    } else false
+                    if (!launched) {
+                        val c = Sahl.wrap(this)
+                        val nm = getSystemService(NotificationManager::class.java)
+                        if (nm != null) {
+                            nm.createNotificationChannel(NotificationChannel("post_call", c.getString(R.string.post_call_setting), NotificationManager.IMPORTANCE_HIGH))
+                            val who = Lookup.caller(this, call.number()).name ?: call.number()
+                            val pi = PendingIntent.getActivity(this, 902, postIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                            val durStr = if (dur >= 3600) "%d:%02d:%02d".format(dur / 3600, dur / 60 % 60, dur % 60) else "%d:%02d".format(dur / 60, dur % 60)
+                            nm.notify(902, SahlNotif.apply(this, Notification.Builder(this, "post_call"))
+                                .setContentTitle(who)
+                                .setContentText(c.getString(R.string.call_ended_dur, durStr))
+                                .setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(5 * 60_000L).build())
+                        }
+                    }
                 }
             }
             else if (call in CallManager.rang) PrayerMissed.onMissed(this, call.number())
@@ -200,9 +283,25 @@ class SahlInCallService : InCallService() {
         CallManager.changed()
     }
 
+    @Suppress("OVERRIDE_DEPRECATION")
     @Deprecated("Deprecated in API 34")
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         CallManager.audio = audioState
+        CallManager.changed()
+    }
+
+    override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
+        CallManager.endpoint = callEndpoint
+        CallManager.changed()
+    }
+
+    override fun onAvailableCallEndpointsChanged(availableEndpoints: List<CallEndpoint>) {
+        CallManager.availableEndpoints = availableEndpoints
+        CallManager.changed()
+    }
+
+    override fun onMuteStateChanged(isMuted: Boolean) {
+        CallManager.muted = isMuted
         CallManager.changed()
     }
 
@@ -219,6 +318,10 @@ class SahlInCallService : InCallService() {
     private fun cleanup() {
         if (CallManager.service === this) {
             CallManager.service = null
+            CallManager.audio = null
+            CallManager.endpoint = null
+            CallManager.availableEndpoints = emptyList()
+            CallManager.muted = false
             CallManager.calls.clear()
             Notifs.cancel(this)
             CallManager.changed()

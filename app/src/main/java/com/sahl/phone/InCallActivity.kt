@@ -123,15 +123,13 @@ class InCallActivity : SahlActivity() {
             grid.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
         toggle("mute", R.drawable.ic_mic, R.string.mute) {
-            CallManager.service?.setMuted(CallManager.audio?.isMuted != true)
+            CallManager.service?.setMuted(!CallManager.isMuted())
         }
         toggle("speaker", R.drawable.ic_volume, R.string.speaker) {
-            val route = CallManager.audio?.route ?: CallAudioState.ROUTE_EARPIECE
-            CallManager.service?.setAudioRoute(if (route == CallAudioState.ROUTE_SPEAKER) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_SPEAKER)
+            CallManager.toggleSpeaker()
         }
         toggle("bt", R.drawable.ic_bluetooth, R.string.bluetooth) {
-            val route = CallManager.audio?.route ?: 0
-            CallManager.service?.setAudioRoute(if (route == CallAudioState.ROUTE_BLUETOOTH) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_BLUETOOTH)
+            CallManager.toggleBluetooth()
         }
         toggle("hold", R.drawable.ic_pause, R.string.hold) {
             val c = CallManager.primary()
@@ -257,9 +255,14 @@ class InCallActivity : SahlActivity() {
             .setNegativeButton(R.string.cancel, null).show()
     }
 
+    companion object {
+        @Volatile var isForeground = false
+    }
+
     override fun onResume() {
         super.onResume()
         visible = true
+        isForeground = true
         if (CallManager.primary() == null) { finishAndRemoveTask(); return }
         main.post(tick)
         render()
@@ -268,6 +271,7 @@ class InCallActivity : SahlActivity() {
     override fun onPause() {
         super.onPause()
         visible = false
+        isForeground = false
         main.removeCallbacks(tick)
     }
 
@@ -321,15 +325,14 @@ class InCallActivity : SahlActivity() {
         prayerTv.visibility = if (ringing && PrayerSilence.silenced === call) View.VISIBLE else View.GONE
         if (st == Call.STATE_SELECT_PHONE_ACCOUNT && askedSim !== call) { askedSim = call; chooseSim(call) }
 
-        val a = CallManager.audio
         fun on(key: String, active: Boolean) {
             val b = toggles[key] ?: return
             b.background = oval(if (active) white else 0x26FFFFFF)
             (b.getChildAt(0) as? ImageView)?.imageTintList = ColorStateList.valueOf(if (active) col(R.color.w_right) else white)
         }
-        on("mute", a?.isMuted == true)
-        on("speaker", a?.route == CallAudioState.ROUTE_SPEAKER)
-        on("bt", a?.route == CallAudioState.ROUTE_BLUETOOTH)
+        on("mute", CallManager.isMuted())
+        on("speaker", CallManager.isSpeaker())
+        on("bt", CallManager.isBluetooth())
         on("hold", st == Call.STATE_HOLDING)
         on("pad", padBox.visibility == View.VISIBLE)
         // Two calls: show who is on hold, enable swap/merge
@@ -343,10 +346,10 @@ class InCallActivity : SahlActivity() {
             heldTv.text = getString(R.string.on_hold_x, Lookup.caller(this, hn).name ?: hn)
             heldTv.visibility = View.VISIBLE
         } else heldTv.visibility = View.GONE
-        (toggles["bt"]?.parent as? View)?.alpha = if (a != null && (a.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0) 1f else 0.35f
+        (toggles["bt"]?.parent as? View)?.alpha = if (CallManager.hasBluetooth()) 1f else 0.35f
 
         // Screen off near the ear, only for earpiece calls
-        val nearEar = st == Call.STATE_ACTIVE && (a == null || a.route == CallAudioState.ROUTE_EARPIECE)
+        val nearEar = st == Call.STATE_ACTIVE && CallManager.isEarpiece()
         if (nearEar) prox?.acquire(3 * 3600_000L) else prox?.release()
         renderStatus()
     }
