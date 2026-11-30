@@ -725,13 +725,7 @@ class MainActivity : SahlActivity() {
         sheet(name ?: r.number, items)
     }
 
-    private fun remind(number: String, name: String?) {
-        val labels = arrayOf(getString(R.string.in_minutes, 15), getString(R.string.in_hour), getString(R.string.in_hours, 2))
-        val mins = intArrayOf(15, 60, 120)
-        AlertDialog.Builder(this).setTitle(R.string.remind_me)
-            .setItems(labels) { _, i -> Reminders.schedule(this, number, name, mins[i]); toast(R.string.reminder_set) }
-            .setNegativeButton(R.string.cancel, null).show()
-    }
+    private fun remind(number: String, name: String?) = sahlRemindSheet(number, name)
 
     // ---------- Contacts (mirrors Sahl Contacts criteria & behaviors) ----------
     private fun whatsapp(n: String) {

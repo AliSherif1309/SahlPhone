@@ -244,15 +244,9 @@ class InCallActivity : SahlActivity() {
     private fun remindAndDecline() {
         val call = CallManager.primary() ?: return
         val num = call.number()
-        val labels = arrayOf(getString(R.string.in_minutes, 15), getString(R.string.in_hour), getString(R.string.in_hours, 2))
-        val mins = intArrayOf(15, 60, 120)
-        AlertDialog.Builder(this).setTitle(R.string.remind_me)
-            .setItems(labels) { _, i ->
-                if (num.isNotBlank()) Reminders.schedule(this, num, Lookup.caller(this, num).name, mins[i])
-                call.reject(false, null)
-                toast(R.string.reminder_set)
-            }
-            .setNegativeButton(R.string.cancel, null).show()
+        sahlRemindSheet(num, if (num.isNotBlank()) Lookup.caller(this, num).name else null) {
+            call.reject(false, null)
+        }
     }
 
     companion object {
@@ -425,42 +419,38 @@ class InCallActivity : SahlActivity() {
         val num = call.number()
         if (num.isBlank()) return
         val callTime = call.details.connectTimeMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
-        val et = EditText(this).apply {
-            setText(CallNotes.get(this@InCallActivity, num, callTime) ?: "")
-            hint = getString(R.string.note_hint); typeface = font; minLines = 3
-            setPadding(px(20), px(16), px(20), px(16))
-        }
-        val b = AlertDialog.Builder(this).setTitle(R.string.call_note).setView(et)
-            .setPositiveButton(R.string.save) { _, _ ->
-                val txt = et.text.toString().trim()
+        sahlNoteDialog(
+            title = getString(R.string.call_note),
+            initial = CallNotes.get(this, num, callTime) ?: "",
+            onSave = { raw ->
+                val txt = raw.trim()
                 CallNotes.set(this, num, callTime, txt)
                 if (txt.isNotEmpty()) { noteTv.text = txt; noteTv.visibility = View.VISIBLE }
-            }
-            .setNeutralButton(R.string.copy) { _, _ ->
-                val txt = et.text.toString().trim()
+            },
+            onCopy = { txt ->
                 if (txt.isNotEmpty()) {
                     CallNotes.set(this, num, callTime, txt)
                     getSystemService(android.content.ClipboardManager::class.java)
                         .setPrimaryClip(android.content.ClipData.newPlainText("note", txt))
                     toast(R.string.copied)
                 }
+            },
+            onSaveToContact = { txt ->
+                if (txt.isNotEmpty()) {
+                    CallNotes.set(this, num, callTime, txt)
+                    Thread {
+                        val ref = Data.contactForNumber(this, num)
+                        val ok = ref != null && try {
+                            contentResolver.update(
+                                android.net.Uri.parse("${Sahl.CONTACTS_UNION}/append_note/${ref.first}"),
+                                android.content.ContentValues().apply { put("note", txt) }, null, null
+                            ) > 0
+                        } catch (e: Exception) { false }
+                        runOnUiThread { if (ok) toast(R.string.saved_to_contact) }
+                    }.start()
+                }
             }
-            .setNegativeButton(R.string.save_to_contact) { _, _ ->
-                val txt = et.text.toString().trim()
-                if (txt.isEmpty()) return@setNegativeButton
-                CallNotes.set(this, num, callTime, txt)
-                Thread {
-                    val ref = Data.contactForNumber(this, num)
-                    val ok = ref != null && try {
-                        contentResolver.update(
-                            android.net.Uri.parse("${Sahl.CONTACTS_UNION}/append_note/${ref.first}"),
-                            android.content.ContentValues().apply { put("note", txt) }, null, null
-                        ) > 0
-                    } catch (e: Exception) { false }
-                    runOnUiThread { if (ok) toast(R.string.saved_to_contact) }
-                }.start()
-            }
-        b.show()
+        )
     }
 
     private inner class SlideToAnswerView(
