@@ -207,4 +207,9 @@
     <string name="match_email">Email</string>
     <string name="match_nick">Nickname</string>
     <string name="my_card">My Card</string>
+    <string name="custom_interval">Custom time</string>
+    <string name="unit_min">Min</string>
+    <string name="unit_hr">Hr</string>
+    <string name="unit_day">Day</string>
+    <string name="set_reminder">Set</string>
 </resources>

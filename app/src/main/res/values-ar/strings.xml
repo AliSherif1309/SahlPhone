@@ -207,4 +207,9 @@
     <string name="match_email">البريد</string>
     <string name="match_nick">الكنية</string>
     <string name="my_card">بطاقتي</string>
+    <string name="custom_interval">وقت مخصص</string>
+    <string name="unit_min">دقيقة</string>
+    <string name="unit_hr">ساعة</string>
+    <string name="unit_day">يوم</string>
+    <string name="set_reminder">تعيين</string>
 </resources>

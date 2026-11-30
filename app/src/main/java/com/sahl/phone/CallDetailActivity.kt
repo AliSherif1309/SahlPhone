@@ -231,13 +231,9 @@ class CallDetailActivity : SahlActivity() {
 
     /** Write or change the note for one call. */
     private fun editNote(date: Long) {
-        val et = EditText(this).apply {
-            setText(CallNotes.get(this@CallDetailActivity, number, date) ?: ""); hint = getString(R.string.note_hint)
-            typeface = font; minLines = 3; setPadding(px(20), px(16), px(20), px(16))
-        }
-        android.app.AlertDialog.Builder(this).setTitle(R.string.call_note).setView(et)
-            .setPositiveButton(R.string.save) { _, _ -> CallNotes.set(this, number, date, et.text.toString()); load() }
-            .setNegativeButton(R.string.cancel, null).show()
+        sahlNoteDialog(getString(R.string.call_note), CallNotes.get(this, number, date) ?: "", onSave = { txt ->
+            CallNotes.set(this, number, date, txt); load()
+        })
     }
 
     private fun loc() = resources.configuration.locales[0]
@@ -252,13 +248,7 @@ class CallDetailActivity : SahlActivity() {
     private fun time(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm", loc()))
     private fun dur(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 
-    private fun remind() {
-        val labels = arrayOf(getString(R.string.in_minutes, 15), getString(R.string.in_hour), getString(R.string.in_hours, 2))
-        val mins = intArrayOf(15, 60, 120)
-        android.app.AlertDialog.Builder(this).setTitle(R.string.remind_me)
-            .setItems(labels) { _, i -> Reminders.schedule(this, number, Lookup.caller(this, number).name, mins[i]); toast(R.string.reminder_set) }
-            .setNegativeButton(R.string.cancel, null).show()
-    }
+    private fun remind() = sahlRemindSheet(number, Lookup.caller(this, number).name)
 
     private fun addContact(name: String? = null) {
         val i = Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)

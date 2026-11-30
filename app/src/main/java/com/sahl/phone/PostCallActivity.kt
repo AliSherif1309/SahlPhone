@@ -54,13 +54,10 @@ class PostCallActivity : SahlActivity() {
         }
 
         row(R.drawable.ic_note, R.string.call_note) {
-            val et = EditText(this).apply { hint = getString(R.string.note_hint); typeface = font; minLines = 2 }
-            AlertDialog.Builder(this).setTitle(R.string.call_note).setView(et)
-                .setPositiveButton(R.string.save) { _, _ ->
-                    CallNotes.set(this, number, System.currentTimeMillis(), et.text.toString())
-                    finish()
-                }
-                .setNegativeButton(R.string.cancel, null).show()
+            sahlNoteDialog(getString(R.string.call_note), onSave = { txt ->
+                CallNotes.set(this, number, System.currentTimeMillis(), txt)
+                finish()
+            })
         }
         if (!saved) {
             row(R.drawable.ic_person_add, R.string.add_contact) {
@@ -84,11 +81,7 @@ class PostCallActivity : SahlActivity() {
             finish()
         }
         row(R.drawable.ic_bell, R.string.remind_me) {
-            val labels = arrayOf(getString(R.string.in_minutes, 15), getString(R.string.in_hour), getString(R.string.in_hours, 2))
-            val mins = intArrayOf(15, 60, 120)
-            AlertDialog.Builder(this).setTitle(R.string.remind_me)
-                .setItems(labels) { _, i -> Reminders.schedule(this, number, who.name, mins[i]); toast(R.string.reminder_set); finish() }
-                .setNegativeButton(R.string.cancel, null).show()
+            sahlRemindSheet(number, who.name) { finish() }
         }
         row(R.drawable.ic_block, R.string.block, true) {
             toast(if (Guard.block(this, number)) R.string.blocked_done else R.string.make_default)

@@ -599,6 +599,164 @@ abstract class SahlActivity : Activity() {
         d.show()
     }
 
+    /** Sahl-styled bottom sheet for adding/editing a call note. */
+    fun sahlNoteDialog(
+        title: String,
+        initial: String = "",
+        onSave: (String) -> Unit,
+        onCopy: ((String) -> Unit)? = null,
+        onSaveToContact: ((String) -> Unit)? = null
+    ) {
+        val d = android.app.Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(col(R.color.card)); val r = 26f * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(px(20), px(12), px(20), px(24))
+        }
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(12) })
+        box.addView(text(title, 18f, col(R.color.text), true).apply { setPadding(px(4), 0, px(4), px(12)) })
+
+        val et = EditText(this).apply {
+            setText(initial); hint = getString(R.string.note_hint); typeface = font; textSize = 15f
+            setTextColor(col(R.color.text)); setHintTextColor(col(R.color.sub))
+            background = round(col(R.color.tonal), 16f); minLines = 3; gravity = Gravity.TOP or Gravity.START
+            setPadding(px(14), px(12), px(14), px(12))
+        }
+        box.addView(et, LinearLayout.LayoutParams(-1, -2))
+
+        if (onCopy != null || onSaveToContact != null) {
+            val extras = LinearLayout(this).apply { setPadding(0, px(10), 0, 0) }
+            if (onCopy != null) extras.addView(text(getString(R.string.copy), 13f, col(R.color.emerald), true).apply {
+                gravity = Gravity.CENTER; background = round(col(R.color.tonal), 14f); setPadding(px(14), px(8), px(14), px(8))
+                setOnClickListener { d.dismiss(); onCopy(et.text.toString().trim()) }
+            }.press(14f), LinearLayout.LayoutParams(0, -2, 1f).apply { if (onSaveToContact != null) marginEnd = px(8) })
+            if (onSaveToContact != null) extras.addView(text(getString(R.string.save_to_contact), 13f, col(R.color.emerald), true).apply {
+                gravity = Gravity.CENTER; background = round(col(R.color.tonal), 14f); setPadding(px(14), px(8), px(14), px(8))
+                setOnClickListener { d.dismiss(); onSaveToContact(et.text.toString().trim()) }
+            }.press(14f), LinearLayout.LayoutParams(0, -2, 1f))
+            box.addView(extras)
+        }
+
+        val btns = LinearLayout(this).apply { setPadding(0, px(14), 0, 0) }
+        btns.addView(text(getString(R.string.cancel), 14f, col(R.color.sub), true).apply {
+            gravity = Gravity.CENTER; background = round(col(R.color.tonal), 18f); setPadding(px(16), px(12), px(16), px(12))
+            setOnClickListener { d.dismiss() }
+        }.press(18f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(10) })
+        btns.addView(text(getString(R.string.save), 14f, 0xFFFFFFFF.toInt(), true).apply {
+            gravity = Gravity.CENTER; background = round(col(R.color.emerald), 18f); setPadding(px(16), px(12), px(16), px(12))
+            setOnClickListener { d.dismiss(); onSave(et.text.toString()) }
+        }.press(18f), LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(btns)
+
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        d.show()
+    }
+
+    /** Sahl-styled bottom sheet for scheduling a callback reminder (presets + free custom interval). */
+    fun sahlRemindSheet(number: String, name: String?, onScheduled: () -> Unit = {}) {
+        val d = android.app.Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(col(R.color.card)); val r = 26f * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(px(16), px(12), px(16), px(24))
+        }
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
+        box.addView(text(getString(R.string.remind_me), 18f, col(R.color.text), true).apply { setPadding(px(8), 0, px(8), px(10)) })
+
+        fun schedule(mins: Int) {
+            Reminders.schedule(this, number, name, mins)
+            toast(R.string.reminder_set)
+            d.dismiss()
+            onScheduled()
+        }
+
+        val presets = listOf(
+            getString(R.string.in_minutes, 15) to 15,
+            getString(R.string.in_hour) to 60,
+            getString(R.string.in_hours, 2) to 120
+        )
+        for ((lbl, mins) in presets) {
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; setPadding(px(12), px(12), px(12), px(12))
+                setOnClickListener { schedule(mins) }
+            }.press(16f)
+            row.addView(icon(R.drawable.ic_bell, col(R.color.emerald), 20))
+            row.addView(text(lbl, 16f).apply { setPadding(px(16), 0, 0, 0) })
+            box.addView(row)
+        }
+
+        box.addView(View(this).apply { setBackgroundColor(col(R.color.line)) },
+            LinearLayout.LayoutParams(-1, 1).apply { setMargins(px(8), px(8), px(8), px(12)) })
+        box.addView(text(getString(R.string.custom_interval), 13f, col(R.color.emerald), true).apply {
+            setPadding(px(8), 0, px(8), px(8))
+        })
+
+        val customRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val numEt = EditText(this).apply {
+            hint = "30"; inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            gravity = Gravity.CENTER; typeface = font; textSize = 16f
+            setTextColor(col(R.color.text)); setHintTextColor(col(R.color.sub))
+            background = round(col(R.color.tonal), 14f); setPadding(px(10), px(10), px(10), px(10))
+        }
+        customRow.addView(numEt, LinearLayout.LayoutParams(px(68), -2).apply { marginEnd = px(8) })
+
+        var mult = 1
+        val units = listOf(R.string.unit_min to 1, R.string.unit_hr to 60, R.string.unit_day to 1440)
+        val unitViews = ArrayList<TextView>()
+        fun renderUnits() {
+            unitViews.forEachIndexed { i, tv ->
+                val on = units[i].second == mult
+                tv.background = round(if (on) col(R.color.emerald) else col(R.color.tonal), 14f)
+                tv.setTextColor(if (on) 0xFFFFFFFF.toInt() else col(R.color.text))
+            }
+        }
+        for ((uLbl, uMult) in units) {
+            val tv = text(getString(uLbl), 13f, col(R.color.text), true).apply {
+                gravity = Gravity.CENTER; setPadding(px(10), px(10), px(10), px(10))
+                setOnClickListener { mult = uMult; renderUnits() }
+            }.press(14f)
+            unitViews.add(tv)
+            customRow.addView(tv, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(6) })
+        }
+        renderUnits()
+
+        customRow.addView(text(getString(R.string.set_reminder), 13f, 0xFFFFFFFF.toInt(), true).apply {
+            gravity = Gravity.CENTER; background = round(col(R.color.emerald), 14f); setPadding(px(14), px(10), px(14), px(10))
+            setOnClickListener {
+                val v = numEt.text.toString().trim().toIntOrNull()
+                if (v != null && v > 0) schedule((v * mult).coerceAtMost(30 * 1440))
+            }
+        }.press(14f))
+        box.addView(customRow, LinearLayout.LayoutParams(-1, -2))
+
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        d.show()
+    }
+
     fun toast(id: Int) = android.widget.Toast.makeText(this, id, android.widget.Toast.LENGTH_SHORT).show()
 }
 
