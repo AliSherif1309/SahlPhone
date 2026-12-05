@@ -1,14 +1,14 @@
 package com.sahl.phone
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.ContactsContract
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 
@@ -22,6 +22,17 @@ class PostCallActivity : SahlActivity() {
         val saved = who.name != null && who.saved
         val title = who.name ?: number
 
+        systemBars(0, !night)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+
         val root = FrameLayout(this).apply {
             setBackgroundColor(0x66000000)
             setOnClickListener { finish() }
@@ -33,10 +44,10 @@ class PostCallActivity : SahlActivity() {
                 val r = 26f * dp
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            setPadding(px(16), px(12), px(16), px(24))
+            setPadding(px(16), px(12), px(16), px(20))
             setOnClickListener { } // consume clicks inside card
         }
-        box.addView(android.view.View(this).apply { background = round(col(R.color.line), 3f) },
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
             LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(12) })
 
         val durStr = if (durSec >= 3600) "%d:%02d:%02d".format(durSec / 3600, durSec / 60 % 60, durSec % 60) else "%d:%02d".format(durSec / 60, durSec % 60)
@@ -90,5 +101,23 @@ class PostCallActivity : SahlActivity() {
 
         root.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         setContentView(root)
+        // Override SahlActivity's root padding so the scrim extends behind system bars while the card handles insets.
+        root.setPadding(0, 0, 0, 0)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val (il, ir, ib) = if (Build.VERSION.SDK_INT >= 30) {
+                val ins = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout() or
+                        android.view.WindowInsets.Type.ime()
+                )
+                intArrayOf(ins.left, ins.right, ins.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            box.setPadding(px(16) + il, px(12), px(16) + ir, px(20) + ib)
+            insets
+        }
+        root.requestApplyInsets()
     }
 }
