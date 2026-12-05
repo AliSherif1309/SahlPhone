@@ -486,9 +486,11 @@ abstract class SahlActivity : Activity() {
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = round(col(R.color.card), 26f, col(R.color.gold))
-            setPadding(px(16), px(18), px(16), px(16))
+            background = sheetBackground(col(R.color.card), col(R.color.gold))
+            setPadding(px(16), px(12), px(16), px(16))
         }
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
         box.addView(text(if (ar) "۞  تطبيقات سهل" else "۞  Sahl Suite", 19f, col(R.color.emerald), true).apply {
             setPadding(px(6), 0, px(6), px(12))
         })
@@ -520,13 +522,10 @@ abstract class SahlActivity : Activity() {
             box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         }
         d.setContentView(box)
-        d.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setGravity(Gravity.BOTTOM)
-            setLayout(-1, -2)
-            attributes.y = px(16)
-        }
+        d.window?.let { configureBottomSheetWindow(it) }
+        applySheetInsets(box, px(16))
         d.show()
+        box.requestApplyInsets()
     }
 
     /** Pill search box with a magnifier icon. */
@@ -561,17 +560,290 @@ abstract class SahlActivity : Activity() {
     /** Floating round action button. */
     fun fab(res: Int, go: () -> Unit) = iconButton(res, col(R.color.emerald), 0xFFFFFFFF.toInt(), 58, 26, go).apply { elevation = 6f * dp }
 
+    enum class PillStyle { PRIMARY, TONAL, OUTLINED }
+
+    /** Material 3 emerald-and-gold pill button using GradientDrawable + RippleDrawable. */
+    fun pillButton(
+        label: String,
+        style: PillStyle = PillStyle.PRIMARY,
+        danger: Boolean = false,
+        onClick: () -> Unit
+    ): TextView {
+        val fillColor = when {
+            danger && style == PillStyle.PRIMARY -> col(R.color.danger)
+            style == PillStyle.PRIMARY -> col(R.color.emerald)
+            style == PillStyle.TONAL -> col(R.color.tonal)
+            else -> 0x00000000
+        }
+        val textColor = when {
+            danger && style == PillStyle.PRIMARY -> 0xFFFFFFFF.toInt()
+            danger -> col(R.color.danger)
+            style == PillStyle.PRIMARY -> 0xFFFFFFFF.toInt()
+            else -> col(R.color.emerald)
+        }
+        val strokeColor = when {
+            style == PillStyle.OUTLINED -> if (danger) col(R.color.danger) else col(R.color.line)
+            style == PillStyle.TONAL -> col(R.color.line)
+            else -> 0
+        }
+        val rippleColor = if (style == PillStyle.PRIMARY) 0x33FFFFFF else col(R.color.ripple)
+        val bg = round(fillColor, 22f, strokeColor)
+        val mask = round(0xFF000000.toInt(), 22f)
+        return text(label, 14f, textColor, true).apply {
+            gravity = Gravity.CENTER
+            background = RippleDrawable(ColorStateList.valueOf(rippleColor), bg, mask)
+            setPadding(px(18), px(11), px(18), px(11))
+            isClickable = true; isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /** Styled emerald/gold toggle row (replaces stock Switch). */
+    fun sahlToggleRow(
+        title: String,
+        checked: Boolean,
+        subtitle: String? = null,
+        enabled: Boolean = true,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        var state = checked
+        val travel = px(20).toFloat() * if (rtl) -1f else 1f
+        val thumb = View(this)
+        val track = FrameLayout(this).apply {
+            addView(thumb, FrameLayout.LayoutParams(px(20), px(20), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = px(4)
+            })
+        }
+        fun render(animate: Boolean) {
+            track.background = GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(if (state) col(R.color.emerald) else col(R.color.tonal))
+                setStroke(px(1), if (state) col(R.color.gold) else col(R.color.line))
+            }
+            thumb.background = oval(if (state) 0xFFFFFFFF.toInt() else col(R.color.sub))
+            val targetX = if (state) travel else 0f
+            if (animate) thumb.animate().translationX(targetX).setDuration(150).start()
+            else thumb.translationX = targetX
+        }
+        render(false)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), px(10), px(4), px(10))
+            alpha = if (enabled) 1f else 0.45f
+        }
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(0, 0, px(12), 0) }
+        labels.addView(text(title, 15f, col(R.color.text)))
+        if (!subtitle.isNullOrBlank()) {
+            labels.addView(text(subtitle, 12.5f, col(R.color.sub)).apply { setPadding(0, px(2), 0, 0) })
+        }
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(track, LinearLayout.LayoutParams(px(48), px(28)))
+        if (enabled) {
+            row.press(14f).setOnClickListener {
+                state = !state
+                render(true)
+                row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onToggle(state)
+            }
+        }
+        return row
+    }
+
+    /** Styled picker row with emerald/gold value pill that opens a bottom-sheet choice picker. */
+    fun sahlPickerRow(
+        title: String,
+        value: String,
+        enabled: Boolean = true,
+        onClick: () -> Unit
+    ): Pair<LinearLayout, TextView> {
+        val valueTv = text("$value  ▾", 13f, col(R.color.emerald), true).apply {
+            background = round(col(R.color.tonal), 14f, col(R.color.line))
+            setPadding(px(12), px(6), px(12), px(6))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), px(10), px(4), px(10))
+            alpha = if (enabled) 1f else 0.45f
+            addView(text(title, 15f, col(R.color.text)).apply { setPaddingRelative(0, 0, px(12), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(valueTv)
+        }
+        if (enabled) row.press(14f).setOnClickListener { onClick() }
+        return row to valueTv
+    }
+
+    private fun sheetBackground(fill: Int, stroke: Int = 0) = GradientDrawable().apply {
+        setColor(fill)
+        val r = 26f * dp
+        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        if (stroke != 0) setStroke(px(1), stroke)
+    }
+
+    private fun configureBottomSheetWindow(w: android.view.Window, adjustResize: Boolean = false) {
+        w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+        w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        w.setGravity(Gravity.BOTTOM)
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false)
+        }
+        if (adjustResize) {
+            @Suppress("DEPRECATION")
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+    }
+
+    /** Applies dynamic bottom WindowInsets (systemBars + ime) on top of base bottom padding. */
+    fun applySheetInsets(view: View, baseBottomPx: Int = px(16)) {
+        val l = view.paddingLeft
+        val t = view.paddingTop
+        val r = view.paddingRight
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            val bottom = if (Build.VERSION.SDK_INT >= 30) {
+                val ins = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime()
+                )
+                ins.bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            v.setPadding(l, t, r, baseBottomPx + bottom)
+            insets
+        }
+    }
+
+    /** Styled bottom-sheet single-choice picker (replaces raw Spinner/RadioButton/list AlertDialog). */
+    fun sahlChoiceSheet(
+        title: String,
+        items: List<String>,
+        selectedIndex: Int = -1,
+        onPick: (Int) -> Unit
+    ) {
+        val d = android.app.Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sheetBackground(col(R.color.card))
+            setPadding(px(12), px(10), px(12), px(16))
+        }
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
+        box.addView(text(title, 18f, col(R.color.text), true).apply {
+            setPadding(px(10), px(2), px(10), px(10)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        items.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(14), px(13), px(14), px(13))
+                if (selected) background = round(col(R.color.tonal), 14f, col(R.color.gold))
+                setOnClickListener { d.dismiss(); onPick(idx) }
+            }.press(14f)
+            row.addView(text(label, 15.5f, if (selected) col(R.color.emerald) else col(R.color.text), selected).apply {
+                maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (selected) {
+                row.addView(icon(R.drawable.ic_check, col(R.color.emerald), 20).apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginStart = px(10)
+                })
+            }
+            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(4) })
+        }
+        val maxListHeight = (resources.displayMetrics.heightPixels * 0.58f).toInt()
+        val scroll = android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(list)
+        }
+        if (items.size > 7) {
+            box.addView(scroll, LinearLayout.LayoutParams(-1, maxListHeight))
+        } else {
+            box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        }
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { configureBottomSheetWindow(it) }
+        applySheetInsets(box, px(16))
+        d.show()
+        box.requestApplyInsets()
+    }
+
+    /** Styled Material 3 Sahl alert dialog (replaces raw AlertDialog.Builder). */
+    fun sahlAlertDialog(
+        title: String,
+        message: String? = null,
+        contentView: View? = null,
+        positiveText: String? = null,
+        onPositive: (() -> Unit)? = null,
+        negativeText: String? = null,
+        onNegative: (() -> Unit)? = null,
+        danger: Boolean = false,
+        onDismiss: (() -> Unit)? = null
+    ): android.app.Dialog {
+        val d = android.app.Dialog(this)
+        val wrap = FrameLayout(this).apply { setPadding(px(20), px(20), px(20), px(20)) }
+        val cardBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(col(R.color.card), 26f, col(R.color.line))
+            setPadding(px(22), px(20), px(22), px(18))
+            elevation = 8f * dp
+        }
+        cardBox.addView(text(title, 18f, col(R.color.text), true).apply { setPadding(0, 0, 0, px(8)) })
+        if (!message.isNullOrBlank()) {
+            val msgScroll = android.widget.ScrollView(this).apply {
+                addView(text(message, 14.5f, col(R.color.sub)))
+            }
+            cardBox.addView(msgScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(12) })
+        }
+        if (contentView != null) {
+            cardBox.addView(contentView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4); bottomMargin = px(12) })
+        }
+        if (negativeText != null || positiveText != null) {
+            val btns = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, px(6), 0, 0)
+            }
+            if (negativeText != null) {
+                btns.addView(pillButton(negativeText, PillStyle.TONAL) {
+                    d.dismiss(); onNegative?.invoke()
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (positiveText != null) marginEnd = px(10) })
+            }
+            if (positiveText != null) {
+                btns.addView(pillButton(positiveText, PillStyle.PRIMARY, danger = danger) {
+                    d.dismiss(); onPositive?.invoke()
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            cardBox.addView(btns)
+        }
+        wrap.addView(cardBox, FrameLayout.LayoutParams(-1, -2))
+        if (onDismiss != null) d.setOnDismissListener { onDismiss() }
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(wrap)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.CENTER)
+            @Suppress("DEPRECATION")
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        d.show()
+        return d
+    }
+
     /** Bottom sheet with icon actions. Items: (icon, label, action). */
     fun sheet(title: String?, items: List<Triple<Int, String, () -> Unit>>, onCancel: () -> Unit = {}) {
         val d = android.app.Dialog(this)
         var picked = false
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(col(R.color.card)); val r = 26f * dp
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
-            setPadding(px(8), px(10), px(8), px(24))
+            background = sheetBackground(col(R.color.card))
+            setPadding(px(8), px(10), px(8), px(16))
         }
         box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
             LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
@@ -590,13 +862,10 @@ abstract class SahlActivity : Activity() {
         d.setOnDismissListener { if (!picked) onCancel() }
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         d.setContentView(box)
-        d.window?.let { w ->
-            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            w.setGravity(Gravity.BOTTOM)
-            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
-        }
+        d.window?.let { configureBottomSheetWindow(it) }
+        applySheetInsets(box, px(16))
         d.show()
+        box.requestApplyInsets()
     }
 
     /** Sahl-styled bottom sheet for adding/editing a call note. */
@@ -610,11 +879,8 @@ abstract class SahlActivity : Activity() {
         val d = android.app.Dialog(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(col(R.color.card)); val r = 26f * dp
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
-            setPadding(px(20), px(12), px(20), px(24))
+            background = sheetBackground(col(R.color.card))
+            setPadding(px(20), px(12), px(20), px(16))
         }
         box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
             LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(12) })
@@ -630,38 +896,29 @@ abstract class SahlActivity : Activity() {
 
         if (onCopy != null || onSaveToContact != null) {
             val extras = LinearLayout(this).apply { setPadding(0, px(10), 0, 0) }
-            if (onCopy != null) extras.addView(text(getString(R.string.copy), 13f, col(R.color.emerald), true).apply {
-                gravity = Gravity.CENTER; background = round(col(R.color.tonal), 14f); setPadding(px(14), px(8), px(14), px(8))
-                setOnClickListener { d.dismiss(); onCopy(et.text.toString().trim()) }
-            }.press(14f), LinearLayout.LayoutParams(0, -2, 1f).apply { if (onSaveToContact != null) marginEnd = px(8) })
-            if (onSaveToContact != null) extras.addView(text(getString(R.string.save_to_contact), 13f, col(R.color.emerald), true).apply {
-                gravity = Gravity.CENTER; background = round(col(R.color.tonal), 14f); setPadding(px(14), px(8), px(14), px(8))
-                setOnClickListener { d.dismiss(); onSaveToContact(et.text.toString().trim()) }
-            }.press(14f), LinearLayout.LayoutParams(0, -2, 1f))
+            if (onCopy != null) extras.addView(pillButton(getString(R.string.copy), PillStyle.TONAL) {
+                d.dismiss(); onCopy(et.text.toString().trim())
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (onSaveToContact != null) marginEnd = px(8) })
+            if (onSaveToContact != null) extras.addView(pillButton(getString(R.string.save_to_contact), PillStyle.TONAL) {
+                d.dismiss(); onSaveToContact(et.text.toString().trim())
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             box.addView(extras)
         }
 
         val btns = LinearLayout(this).apply { setPadding(0, px(14), 0, 0) }
-        btns.addView(text(getString(R.string.cancel), 14f, col(R.color.sub), true).apply {
-            gravity = Gravity.CENTER; background = round(col(R.color.tonal), 18f); setPadding(px(16), px(12), px(16), px(12))
-            setOnClickListener { d.dismiss() }
-        }.press(18f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(10) })
-        btns.addView(text(getString(R.string.save), 14f, 0xFFFFFFFF.toInt(), true).apply {
-            gravity = Gravity.CENTER; background = round(col(R.color.emerald), 18f); setPadding(px(16), px(12), px(16), px(12))
-            setOnClickListener { d.dismiss(); onSave(et.text.toString()) }
-        }.press(18f), LinearLayout.LayoutParams(0, -2, 1f))
+        btns.addView(pillButton(getString(R.string.cancel), PillStyle.TONAL) { d.dismiss() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(10) })
+        btns.addView(pillButton(getString(R.string.save), PillStyle.PRIMARY) {
+            d.dismiss(); onSave(et.text.toString())
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(btns)
 
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         d.setContentView(box)
-        d.window?.let { w ->
-            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            w.setGravity(Gravity.BOTTOM)
-            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
-        }
+        d.window?.let { configureBottomSheetWindow(it, adjustResize = true) }
+        applySheetInsets(box, px(16))
         d.show()
+        box.requestApplyInsets()
     }
 
     /** Sahl-styled bottom sheet for scheduling a callback reminder (presets + free custom interval). */
@@ -669,11 +926,8 @@ abstract class SahlActivity : Activity() {
         val d = android.app.Dialog(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(col(R.color.card)); val r = 26f * dp
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
-            setPadding(px(16), px(12), px(16), px(24))
+            background = sheetBackground(col(R.color.card))
+            setPadding(px(16), px(12), px(16), px(16))
         }
         box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
             LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
@@ -736,25 +990,18 @@ abstract class SahlActivity : Activity() {
         }
         renderUnits()
 
-        customRow.addView(text(getString(R.string.set_reminder), 13f, 0xFFFFFFFF.toInt(), true).apply {
-            gravity = Gravity.CENTER; background = round(col(R.color.emerald), 14f); setPadding(px(14), px(10), px(14), px(10))
-            setOnClickListener {
-                val v = numEt.text.toString().trim().toIntOrNull()
-                if (v != null && v > 0) schedule((v * mult).coerceAtMost(30 * 1440))
-            }
-        }.press(14f))
+        customRow.addView(pillButton(getString(R.string.set_reminder), PillStyle.PRIMARY) {
+            val v = numEt.text.toString().trim().toIntOrNull()
+            if (v != null && v > 0) schedule((v * mult).coerceAtMost(30 * 1440))
+        }.apply { setPadding(px(14), px(10), px(14), px(10)) })
         box.addView(customRow, LinearLayout.LayoutParams(-1, -2))
 
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         d.setContentView(box)
-        d.window?.let { w ->
-            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            w.setGravity(Gravity.BOTTOM)
-            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
-        }
+        d.window?.let { configureBottomSheetWindow(it, adjustResize = true) }
+        applySheetInsets(box, px(16))
         d.show()
+        box.requestApplyInsets()
     }
 
     fun toast(id: Int) = android.widget.Toast.makeText(this, id, android.widget.Toast.LENGTH_SHORT).show()
@@ -783,6 +1030,16 @@ class SwipeRow(
             LayoutParams((26 * d).toInt(), (26 * d).toInt(), g).apply { marginStart = (24 * d).toInt(); marginEnd = (24 * d).toInt() })
     }
 
+    var swipeEnabled: Boolean = true
+
+    fun reset() {
+        content.animate().cancel()
+        content.translationX = 0f
+        rightBg.visibility = View.INVISIBLE
+        leftBg.visibility = View.INVISIBLE
+        dragging = false; armed = false
+    }
+
     init {
         addView(rightBg, LayoutParams(-1, -1)); addView(leftBg, LayoutParams(-1, -1))
         content.setBackgroundColor(bg)
@@ -790,6 +1047,7 @@ class SwipeRow(
     }
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (!swipeEnabled) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; dragging = false; armed = false }
             MotionEvent.ACTION_MOVE -> {

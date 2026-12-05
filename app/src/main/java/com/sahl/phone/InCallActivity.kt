@@ -1,6 +1,5 @@
 package com.sahl.phone
 
-import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -236,9 +235,7 @@ class InCallActivity : SahlActivity() {
     private fun replyAndDecline() {
         val call = CallManager.primary() ?: return
         val items = QuickReplies.list(this)
-        AlertDialog.Builder(this).setTitle(R.string.reply)
-            .setItems(items.toTypedArray()) { _, i -> call.reject(true, items[i]) }
-            .setNegativeButton(R.string.cancel, null).show()
+        sahlChoiceSheet(getString(R.string.reply), items) { i -> call.reject(true, items[i]) }
     }
 
     private fun remindAndDecline() {
