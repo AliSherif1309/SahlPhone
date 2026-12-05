@@ -212,4 +212,7 @@
     <string name="unit_hr">ساعة</string>
     <string name="unit_day">يوم</string>
     <string name="set_reminder">تعيين</string>
+    <string name="no_calls_sim">لا توجد مكالمات على شريحة %1$d</string>
+    <string name="no_matching_calls">لا توجد مكالمات مطابقة</string>
+    <string name="show_all">عرض الكل</string>
 </resources>

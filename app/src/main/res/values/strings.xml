@@ -212,4 +212,7 @@
     <string name="unit_hr">Hr</string>
     <string name="unit_day">Day</string>
     <string name="set_reminder">Set</string>
+    <string name="no_calls_sim">No calls on SIM %1$d</string>
+    <string name="no_matching_calls">No matching calls</string>
+    <string name="show_all">Show All</string>
 </resources>
