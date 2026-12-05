@@ -134,10 +134,16 @@ object CallNotes {
 class MissedWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) { refresh(ctx) }
 
+    override fun onAppWidgetOptionsChanged(ctx: Context, mgr: AppWidgetManager, appWidgetId: Int, newOptions: android.os.Bundle?) {
+        refresh(ctx)
+    }
+
     companion object {
         private val rows = intArrayOf(R.id.m0, R.id.m1, R.id.m2)
         private val names = intArrayOf(R.id.mn0, R.id.mn1, R.id.mn2)
         private val times = intArrayOf(R.id.mt0, R.id.mt1, R.id.mt2)
+        private val calls = intArrayOf(R.id.mc0, R.id.mc1, R.id.mc2)
+        private val callLabels = intArrayOf(R.id.mcb0, R.id.mcb1, R.id.mcb2)
 
         fun refresh(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
@@ -149,20 +155,68 @@ class MissedWidget : AppWidgetProvider() {
                 val missed = try { Data.recents(ctx, 200).filter { it.type == CallLog.Calls.MISSED_TYPE && it.date >= since } } catch (e: Exception) { emptyList() }
                 val rv = RemoteViews(ctx.packageName, R.layout.widget_missed)
                 val total = missed.sumOf { it.count }
-                rv.setTextViewText(R.id.mtitle, if (total == 0) c.getString(R.string.no_missed) else c.getString(R.string.missed_today, total))
-                rv.setOnClickPendingIntent(R.id.mtitle, PendingIntent.getActivity(ctx, 700,
-                    Intent(ctx, MainActivity::class.java).putExtra("tab", 1), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                val piFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                val openRecents = PendingIntent.getActivity(
+                    ctx,
+                    700,
+                    Intent(ctx, MainActivity::class.java)
+                        .putExtra("tab", 1)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    piFlags
+                )
+                rv.setTextViewText(R.id.mtitle, if (total == 0) c.getString(R.string.missed_calls) else c.getString(R.string.missed_today, total))
+                rv.setOnClickPendingIntent(R.id.mheader, openRecents)
+                rv.setOnClickPendingIntent(R.id.mtitle, openRecents)
+                rv.setOnClickPendingIntent(R.id.widget_root, openRecents)
+
+                if (missed.isEmpty()) {
+                    rv.setTextViewText(R.id.mempty, c.getString(R.string.no_missed))
+                    rv.setViewVisibility(R.id.mempty, View.VISIBLE)
+                } else {
+                    rv.setViewVisibility(R.id.mempty, View.GONE)
+                }
+
                 val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+                val callText = c.getString(R.string.call)
                 for (i in 0 until 3) {
                     val r = missed.getOrNull(i)
-                    if (r == null) { rv.setViewVisibility(rows[i], View.GONE); continue }
+                    if (r == null) {
+                        rv.setViewVisibility(rows[i], View.GONE)
+                        continue
+                    }
                     rv.setViewVisibility(rows[i], View.VISIBLE)
-                    rv.setTextViewText(names[i], (Lookup.caller(ctx, r.number).name ?: r.number.ifBlank { c.getString(R.string.private_number) }) +
-                        if (r.count > 1) " (${r.count})" else "")
+                    rv.setTextViewText(
+                        names[i],
+                        (Lookup.caller(ctx, r.number).name ?: r.number.ifBlank { c.getString(R.string.private_number) }) +
+                            if (r.count > 1) " (${r.count})" else ""
+                    )
                     rv.setTextViewText(times[i], java.time.Instant.ofEpochMilli(r.date).atZone(java.time.ZoneId.systemDefault()).format(fmt))
-                    if (r.number.isNotBlank()) rv.setOnClickPendingIntent(rows[i], PendingIntent.getActivity(ctx, 710 + i,
-                        Intent(ctx, CallActivity::class.java).putExtra("number", r.number).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    rv.setTextViewText(callLabels[i], callText)
+
+                    if (r.number.isNotBlank()) {
+                        rv.setViewVisibility(calls[i], View.VISIBLE)
+                        val callPi = PendingIntent.getActivity(
+                            ctx,
+                            710 + i,
+                            Intent(ctx, CallActivity::class.java)
+                                .putExtra("number", r.number)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            piFlags
+                        )
+                        val detailPi = PendingIntent.getActivity(
+                            ctx,
+                            720 + i,
+                            Intent(ctx, CallDetailActivity::class.java)
+                                .putExtra("number", r.number)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            piFlags
+                        )
+                        rv.setOnClickPendingIntent(calls[i], callPi)
+                        rv.setOnClickPendingIntent(rows[i], detailPi)
+                    } else {
+                        rv.setViewVisibility(calls[i], View.GONE)
+                        rv.setOnClickPendingIntent(rows[i], openRecents)
+                    }
                 }
                 mgr.updateAppWidget(ids, rv)
             }.start()

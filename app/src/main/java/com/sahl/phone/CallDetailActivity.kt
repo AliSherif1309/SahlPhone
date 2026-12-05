@@ -3,14 +3,26 @@ package com.sahl.phone
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.widget.*
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import android.widget.Toast
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -20,17 +32,53 @@ import java.time.format.DateTimeFormatter
 class CallDetailActivity : SahlActivity() {
     private lateinit var number: String
     private lateinit var headerSlot: FrameLayout
-    private lateinit var body: LinearLayout
+    private lateinit var listView: ListView
+    private lateinit var topContainer: LinearLayout
+    private lateinit var footerContainer: LinearLayout
+    private lateinit var historyAdapter: HistoryAdapter
+
+    private data class Row(val id: Long, val type: Int, val date: Long, val duration: Long)
+    private data class DisplayRow(val row: Row, val dayHeader: String?, val note: String?)
+    private data class Loaded(val who: Caller, val facts: CallerFacts, val rows: List<Row>, val ref: Pair<Long, String>?)
+
+    private var dateFilter = 0          // 0 any · 1 today · 2 yesterday · 3 last 7 days · 4 last 30 days · 5 picked day
+    private var pickedDay: LocalDate? = null
+    private var last: Loaded? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         number = intent.getStringExtra("number") ?: run { finish(); return }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col(R.color.bg)) }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(col(R.color.bg))
+        }
         headerSlot = FrameLayout(this)
-        headerSlot.addView(header("", true, listOf(R.drawable.ic_delete to { deleteAll() })))
+        headerSlot.addView(header(getString(R.string.call_details), true, listOf(R.drawable.ic_delete to { deleteAll() }), large = false))
         root.addView(headerSlot)
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(16), px(4), px(16), px(40)) }
-        root.addView(ScrollView(this).apply { addView(body); isVerticalScrollBarEnabled = false }, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        topContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, px(4), 0, px(6))
+        }
+        footerContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, px(10), 0, px(16))
+        }
+
+        historyAdapter = HistoryAdapter()
+        listView = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+            selector = ColorDrawable(0)
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(px(16), px(4), px(16), px(24))
+            addHeaderView(topContainer, null, false)
+            addFooterView(footerContainer, null, false)
+            adapter = historyAdapter
+        }
+        root.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
     }
 
@@ -39,8 +87,6 @@ class CallDetailActivity : SahlActivity() {
         Lookup.clear()
         load()
     }
-
-    private data class Row(val id: Long, val type: Int, val date: Long, val duration: Long)
 
     private fun load() {
         Thread {
@@ -51,9 +97,20 @@ class CallDetailActivity : SahlActivity() {
             val rows = ArrayList<Row>()
             var cachedName: String? = null
             try {
-                contentResolver.query(CallLog.Calls.CONTENT_URI,
-                    arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME),
-                    null, null, CallLog.Calls.DATE + " DESC")?.use {
+                contentResolver.query(
+                    CallLog.Calls.CONTENT_URI,
+                    arrayOf(
+                        CallLog.Calls._ID,
+                        CallLog.Calls.NUMBER,
+                        CallLog.Calls.TYPE,
+                        CallLog.Calls.DATE,
+                        CallLog.Calls.DURATION,
+                        CallLog.Calls.CACHED_NAME
+                    ),
+                    null,
+                    null,
+                    CallLog.Calls.DATE + " DESC"
+                )?.use {
                     while (it.moveToNext() && rows.size < 200) {
                         val n = it.getString(1) ?: continue
                         if (Norm.phoneKey(n) == key) {
@@ -71,162 +128,391 @@ class CallDetailActivity : SahlActivity() {
         }.start()
     }
 
-    private var dateFilter = 0          // 0 any · 1 today · 2 yesterday · 3 last 7 days · 4 last 30 days · 5 picked day
-    private var pickedDay: LocalDate? = null
-    private data class Loaded(val who: Caller, val facts: CallerFacts, val rows: List<Row>, val ref: Pair<Long, String>?)
-    private var last: Loaded? = null
-
     private fun inPeriod(t: Long): Boolean {
-        val d = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).toLocalDate(); val today = LocalDate.now()
+        val d = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).toLocalDate()
+        val today = LocalDate.now()
         return when (dateFilter) {
-            1 -> d == today; 2 -> d == today.minusDays(1)
-            3 -> !d.isBefore(today.minusDays(6)); 4 -> !d.isBefore(today.minusDays(29))
-            5 -> d == pickedDay; else -> true
+            1 -> d == today
+            2 -> d == today.minusDays(1)
+            3 -> !d.isBefore(today.minusDays(6))
+            4 -> !d.isBefore(today.minusDays(29))
+            5 -> d == pickedDay
+            else -> true
         }
     }
 
     private fun rebuild() { last?.let { build(it.who, it.facts, it.rows, it.ref) } }
 
+    private fun borderedCard(): LinearLayout = card().apply {
+        background = round(col(R.color.card), 22f, col(R.color.line))
+    }
+
+    private fun actionPill(
+        ic: Int,
+        labelText: String,
+        style: PillStyle = PillStyle.TONAL,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val fillColor = when (style) {
+            PillStyle.PRIMARY -> col(R.color.emerald)
+            PillStyle.TONAL -> col(R.color.tonal)
+            PillStyle.OUTLINED -> 0x00000000
+        }
+        val fgColor = when (style) {
+            PillStyle.PRIMARY -> 0xFFFFFFFF.toInt()
+            PillStyle.TONAL, PillStyle.OUTLINED -> col(R.color.emerald)
+        }
+        val strokeColor = when (style) {
+            PillStyle.PRIMARY -> 0
+            PillStyle.TONAL, PillStyle.OUTLINED -> col(R.color.line)
+        }
+        val rippleColor = if (style == PillStyle.PRIMARY) 0x33FFFFFF else col(R.color.ripple)
+        val bg = round(fillColor, 20f, strokeColor)
+        val mask = round(0xFF000000.toInt(), 20f)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = RippleDrawable(ColorStateList.valueOf(rippleColor), bg, mask)
+            setPadding(px(14), px(9), px(15), px(9))
+            isClickable = true
+            isFocusable = true
+            addView(icon(ic, fgColor, 17))
+            addView(text(labelText, 13.5f, fgColor, true).apply {
+                setPaddingRelative(px(7), 0, 0, 0)
+                maxLines = 1
+            })
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun build(who: Caller, facts: CallerFacts, allRows: List<Row>, ref: Pair<Long, String>?) {
         last = Loaded(who, facts, allRows, ref)
+
+        // Top app bar
         headerSlot.removeAllViews()
         val headActions = if (ref != null) listOf(
             R.drawable.ic_edit to { editContact(ref.first, ref.second) },
             R.drawable.ic_share to { exportCsv() },
             R.drawable.ic_delete to { deleteAll() }
-        ) else listOf(R.drawable.ic_share to { exportCsv() }, R.drawable.ic_delete to { deleteAll() })
-        headerSlot.addView(header("", true, headActions))
+        ) else listOf(
+            R.drawable.ic_share to { exportCsv() },
+            R.drawable.ic_delete to { deleteAll() }
+        )
+        headerSlot.addView(header(getString(R.string.call_details), true, headActions, large = false))
 
         val rows = allRows.filter { inPeriod(it.date) }
-        body.removeAllViews()
+        topContainer.removeAllViews()
+
+        // 1) Caller summary card
         val name = who.name
         val saved = name != null && who.saved
+        val summaryCard = borderedCard()
+
         val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            clipChildren = false; clipToPadding = false
-            setPadding(px(16), px(4), px(16), px(4))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(px(8), px(4), px(8), px(4))
             if (ref != null) {
                 setOnClickListener { openContact(ref.first, ref.second) }
                 press(18f)
             }
         }
-        val (av, iv, letter) = avatar(104)
+        val (av, iv, letter) = avatar(86)
         av.background = oval(avatarColor(name ?: number))
         letter.text = if (name != null) Norm.section(name).let { if (it == "#") "" else it } else ""
         Thumbs.load(this, who.photo, iv, letter)
-        hero.addView(av, LinearLayout.LayoutParams(px(104), px(104)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        hero.addView(text(name ?: number, 24f, col(R.color.text), true).apply {
-            gravity = Gravity.CENTER; setPadding(0, px(14), 0, px(10))
-            setLineSpacing(px(6).toFloat(), 1f)
+        hero.addView(av, LinearLayout.LayoutParams(px(86), px(86)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        hero.addView(text(name ?: number, 22f, col(R.color.text), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, px(12), 0, px(4))
+            setLineSpacing(px(4).toFloat(), 1f)
             if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = true
         }, LinearLayout.LayoutParams(-1, -2))
-        body.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        val sub = listOfNotNull(if (name != null) number else null, Countries.of(number, Sahl.countryCode(this), rtl),
-            if (name != null && !saved) getString(R.string.not_saved) else null).joinToString("  ·  ")
-        if (sub.isNotEmpty()) body.addView(text(sub, 14f, col(R.color.sub)).apply {
-            gravity = Gravity.CENTER; textDirection = View.TEXT_DIRECTION_LTR; setPadding(px(12), px(2), px(12), px(4))
-            setOnClickListener {
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", number)); toast(R.string.copied)
-            }
-        }.press(12f), LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        summaryCard.addView(hero, LinearLayout.LayoutParams(-1, -2))
+
+        val sub = listOfNotNull(
+            if (name != null) number else null,
+            Countries.of(number, Sahl.countryCode(this), rtl),
+            if (name != null && !saved) getString(R.string.not_saved) else null
+        ).joinToString("  ·  ")
+        if (sub.isNotEmpty()) {
+            summaryCard.addView(text(sub, 13.5f, col(R.color.sub)).apply {
+                gravity = Gravity.CENTER
+                textDirection = View.TEXT_DIRECTION_LTR
+                setPadding(px(10), px(2), px(10), px(4))
+                setOnClickListener {
+                    getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("number", number))
+                    toast(R.string.copied)
+                }
+            }.press(12f), LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        }
+
         val totalTalk = rows.sumOf { it.duration }
-        body.addView(text(getString(R.string.detail_facts, rows.size, dur(totalTalk)), 13f, col(R.color.emerald)).apply {
-            gravity = Gravity.CENTER; setPadding(0, px(6), 0, 0)
+        summaryCard.addView(text(getString(R.string.detail_facts, rows.size, dur(totalTalk)), 12.5f, col(R.color.emerald), true).apply {
+            gravity = Gravity.CENTER
+            background = round(col(R.color.tonal), 14f)
+            setPadding(px(12), px(5), px(12), px(5))
+        }, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = px(8)
         })
 
-        // Actions
-        val actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, px(20), 0, px(8)) }
-        fun action(ic: Int, label: Int, go: () -> Unit) {
-            val b = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-            b.addView(iconButton(ic, col(R.color.tonal), col(R.color.emerald), 56, 24, go))
-            b.addView(text(getString(label), 12f).apply { gravity = Gravity.CENTER; setPadding(0, px(6), 0, 0) })
-            actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        // Compact horizontal action pills: Call, WhatsApp, Contact, Note, Export CSV (+ Message, Remind)
+        val pillsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(14), 0, px(2))
         }
-        action(R.drawable.ic_call, R.string.call) { Dialer.call(this, number) }
-        action(R.drawable.ic_chat, R.string.message) { go(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number)))) }
-        action(R.drawable.ic_bell, R.string.remind_me) { remind() }
+        fun addActionPill(v: View) {
+            pillsRow.addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
+        }
+        addActionPill(actionPill(R.drawable.ic_call, getString(R.string.call), PillStyle.PRIMARY) {
+            Dialer.call(this, number)
+        })
+        addActionPill(actionPill(R.drawable.ic_whatsapp, getString(R.string.whatsapp), PillStyle.TONAL) {
+            whatsapp(number)
+        })
         when {
-            ref != null -> action(R.drawable.ic_people, R.string.contact_btn) { openContact(ref.first, ref.second) }
-            !saved -> action(R.drawable.ic_person_add, R.string.add_contact) { addContact(name) }
-            else -> action(R.drawable.ic_copy, R.string.copy) {
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", number)); toast(R.string.copied)
-            }
+            ref != null -> addActionPill(actionPill(R.drawable.ic_people, getString(R.string.contact_btn), PillStyle.TONAL) {
+                openContact(ref.first, ref.second)
+            })
+            !saved -> addActionPill(actionPill(R.drawable.ic_person_add, getString(R.string.add_contact), PillStyle.TONAL) {
+                addContact(name)
+            })
+            else -> addActionPill(actionPill(R.drawable.ic_copy, getString(R.string.copy), PillStyle.TONAL) {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", number))
+                toast(R.string.copied)
+            })
         }
-        body.addView(actions)
+        addActionPill(actionPill(R.drawable.ic_note, getString(R.string.note), PillStyle.TONAL) {
+            val targetDate = (rows.firstOrNull { it.duration > 0 } ?: rows.firstOrNull() ?: allRows.firstOrNull())?.date
+                ?: System.currentTimeMillis()
+            editNote(targetDate)
+        })
+        addActionPill(actionPill(R.drawable.ic_share, if (rtl) "تصدير CSV" else "Export CSV", PillStyle.OUTLINED) {
+            exportCsv()
+        })
+        addActionPill(actionPill(R.drawable.ic_chat, getString(R.string.message), PillStyle.OUTLINED) {
+            go(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number))))
+        })
+        addActionPill(actionPill(R.drawable.ic_bell, getString(R.string.remind_me), PillStyle.OUTLINED) {
+            remind()
+        })
 
-        val note = facts.note
-        if (!note.isNullOrBlank()) {
-            val c = card()
+        summaryCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(pillsRow)
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        topContainer.addView(summaryCard, LinearLayout.LayoutParams(-1, -2))
+
+        // 2) Contact note card (if any)
+        val contactNote = facts.note
+        if (!contactNote.isNullOrBlank()) {
+            val c = borderedCard()
             c.addView(label(getString(R.string.note)))
-            c.addView(text(note, 15f))
-            body.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
+            c.addView(text(contactNote, 14.5f, col(R.color.text)))
+            topContainer.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
         }
 
-        // Every call with this number — with date filters
-        body.addView(label(getString(R.string.call_history)).apply { setPaddingRelative(px(8), px(18), 0, px(2)) })
-        val dates = LinearLayout(this).apply { setPaddingRelative(px(4), 0, px(4), px(4)) }
-        fun dchip(lbl: String, on: Boolean, go: () -> Unit) = dates.addView(text(lbl, 12f, if (on) col(R.color.emerald) else col(R.color.sub), on).apply {
-            background = if (on) round(col(R.color.tonal), 14f) else round(0, 14f, col(R.color.line))
-            setPadding(px(12), px(6), px(12), px(6)); setOnClickListener { go() }
-        }.press(14f), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(6) })
+        // 3) History section label + date-filter chips
+        topContainer.addView(label(getString(R.string.call_history)).apply {
+            setPaddingRelative(px(4), px(16), 0, px(6))
+        })
+        val dates = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(2), 0, px(6))
+        }
+        fun dchip(lbl: String, on: Boolean, go: () -> Unit) {
+            dates.addView(text(lbl, 12.5f, if (on) 0xFFFFFFFF.toInt() else col(R.color.sub), on).apply {
+                background = if (on) round(col(R.color.emerald), 16f, col(R.color.gold))
+                else round(col(R.color.card), 16f, col(R.color.line))
+                setPadding(px(13), px(7), px(13), px(7))
+                setOnClickListener { go() }
+            }.press(16f), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
+        }
         fun pick(i: Int) { dateFilter = i; rebuild() }
         dchip(getString(R.string.any_time), dateFilter == 0) { pick(0) }
         dchip(getString(R.string.today_t), dateFilter == 1) { pick(1) }
         dchip(getString(R.string.yesterday_t), dateFilter == 2) { pick(2) }
         dchip(getString(R.string.last_7), dateFilter == 3) { pick(3) }
         dchip(getString(R.string.last_30), dateFilter == 4) { pick(4) }
-        dchip(if (dateFilter == 5 && pickedDay != null) pickedDay!!.format(DateTimeFormatter.ofPattern("d MMM", loc())) else getString(R.string.pick_date), dateFilter == 5) {
+        dchip(
+            if (dateFilter == 5 && pickedDay != null) pickedDay!!.format(DateTimeFormatter.ofPattern("d MMM", loc()))
+            else getString(R.string.pick_date),
+            dateFilter == 5
+        ) {
             val d = pickedDay ?: LocalDate.now()
-            android.app.DatePickerDialog(this, { _, y, m, day -> pickedDay = LocalDate.of(y, m + 1, day); pick(5) }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+            android.app.DatePickerDialog(
+                this,
+                { _, y, m, day -> pickedDay = LocalDate.of(y, m + 1, day); pick(5) },
+                d.year, d.monthValue - 1, d.dayOfMonth
+            ).show()
         }
-        body.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(dates) })
-        val card = card()
+        topContainer.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(dates)
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        // 4) Precompute display rows for ViewHolder-backed ListView
+        val displayRows = ArrayList<DisplayRow>(rows.size)
         var lastDay: LocalDate? = null
         for (r in rows) {
             val day = Instant.ofEpochMilli(r.date).atZone(ZoneId.systemDefault()).toLocalDate()
-            if (day != lastDay) {
-                lastDay = day
-                card.addView(text(dayLabel(day), 12f, col(R.color.sub), true).apply { setPaddingRelative(0, px(10), 0, px(2)) })
+            val dayHdr = if (day != lastDay) { lastDay = day; dayLabel(day) } else null
+            displayRows.add(DisplayRow(r, dayHdr, CallNotes.get(this, number, r.date)))
+        }
+        historyAdapter.submit(displayRows)
+
+        // 5) Footer: empty/hint state + Block / Never block pill buttons
+        footerContainer.removeAllViews()
+        if (rows.isEmpty()) {
+            val emptyCard = borderedCard()
+            emptyCard.addView(text(getString(R.string.no_recents), 14f, col(R.color.sub)).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, px(8), 0, px(8))
+            })
+            footerContainer.addView(emptyCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(14) })
+        } else {
+            footerContainer.addView(text(getString(R.string.tap_to_note), 12.5f, col(R.color.sub)).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, px(2), 0, px(14))
+            })
+        }
+
+        val blockBtn = pillButton(getString(R.string.block), PillStyle.OUTLINED, danger = true) {
+            toast(if (Guard.block(this@CallDetailActivity, number)) R.string.blocked_done else R.string.make_default)
+        }
+        footerContainer.addView(blockBtn, LinearLayout.LayoutParams(-1, -2))
+
+        if (Guard.installed(this)) {
+            val allowBtn = pillButton(getString(R.string.never_block), PillStyle.TONAL) {
+                if (Guard.allow(this@CallDetailActivity, number)) toast(R.string.allowed_done)
             }
-            val (ic, color, label) = when (r.type) {
+            footerContainer.addView(allowBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+        }
+
+        if (intent.getBooleanExtra("addNote", false) && rows.isNotEmpty()) {
+            intent.removeExtra("addNote")
+            editNote((rows.firstOrNull { it.duration > 0 } ?: rows.first()).date)
+        }
+    }
+
+    private inner class HistoryAdapter : BaseAdapter() {
+        private var items: List<DisplayRow> = emptyList()
+
+        private inner class Holder(
+            val root: LinearLayout,
+            val dayTv: TextView,
+            val rowCard: LinearLayout,
+            val typeIcon: ImageView,
+            val typeTv: TextView,
+            val metaTv: TextView,
+            val noteTv: TextView
+        ) {
+            var boundDate: Long = 0L
+        }
+
+        fun submit(newItems: List<DisplayRow>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = items.size
+        override fun getItem(position: Int): DisplayRow = items[position]
+        override fun getItemId(position: Int): Long = items[position].row.id
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val holder: Holder
+            val view: View
+            if (convertView == null) {
+                val wrap = LinearLayout(this@CallDetailActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, px(3), 0, px(3))
+                }
+                val dayTv = text("", 12f, col(R.color.sub), true).apply {
+                    setPaddingRelative(px(4), px(8), 0, px(4))
+                }
+                val rowCard = LinearLayout(this@CallDetailActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = round(col(R.color.card), 16f, col(R.color.line))
+                    setPadding(px(14), px(11), px(14), px(11))
+                }.press(16f)
+
+                val line = LinearLayout(this@CallDetailActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val typeIcon = icon(R.drawable.ic_arrow_in, col(R.color.ok), 19)
+                val typeTv = text("", 15f, col(R.color.text), true).apply {
+                    setPaddingRelative(px(12), 0, px(8), 0)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val metaTv = text("", 13f, col(R.color.sub)).apply {
+                    maxLines = 1
+                }
+                line.addView(typeIcon)
+                line.addView(typeTv, LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(metaTv)
+                rowCard.addView(line, LinearLayout.LayoutParams(-1, -2))
+
+                val noteTv = text("", 13.5f, col(R.color.text)).apply {
+                    background = round(col(R.color.tonal), 12f)
+                    setPadding(px(12), px(7), px(12), px(7))
+                }
+                rowCard.addView(noteTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+
+                wrap.addView(dayTv, LinearLayout.LayoutParams(-1, -2))
+                wrap.addView(rowCard, LinearLayout.LayoutParams(-1, -2))
+
+                holder = Holder(wrap, dayTv, rowCard, typeIcon, typeTv, metaTv, noteTv)
+                rowCard.setOnClickListener { editNote(holder.boundDate) }
+                noteTv.setOnClickListener { editNote(holder.boundDate) }
+                wrap.tag = holder
+                view = wrap
+            } else {
+                view = convertView
+                holder = convertView.tag as Holder
+            }
+
+            val item = items[position]
+            val r = item.row
+            holder.boundDate = r.date
+
+            if (item.dayHeader != null) {
+                holder.dayTv.text = item.dayHeader
+                holder.dayTv.visibility = View.VISIBLE
+            } else {
+                holder.dayTv.visibility = View.GONE
+            }
+
+            val (ic, color, labelRes) = when (r.type) {
                 CallLog.Calls.OUTGOING_TYPE -> if (r.duration == 0L) Triple(R.drawable.ic_arrow_out, col(R.color.gold), R.string.didnt_answer)
-                    else Triple(R.drawable.ic_arrow_out, col(R.color.emerald), R.string.outgoing)
+                else Triple(R.drawable.ic_arrow_out, col(R.color.emerald), R.string.outgoing)
                 CallLog.Calls.MISSED_TYPE -> Triple(R.drawable.ic_call_missed, col(R.color.danger), R.string.missed)
                 CallLog.Calls.REJECTED_TYPE -> Triple(R.drawable.ic_call_missed, col(R.color.danger), R.string.rejected)
                 CallLog.Calls.BLOCKED_TYPE -> Triple(R.drawable.ic_block, col(R.color.sub), R.string.blocked)
                 else -> Triple(R.drawable.ic_arrow_in, col(R.color.ok), R.string.incoming_t)
             }
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, px(8), 0, px(8)) }
-            row.addView(icon(ic, color, 18))
-            row.addView(text(getString(label), 15f).apply { setPaddingRelative(px(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(text(listOf(time(r.date), if (r.duration > 0) dur(r.duration) else "").filter { it.isNotEmpty() }.joinToString("  ·  "),
-                13f, col(R.color.sub)))
-            row.setOnClickListener { editNote(r.date) }
-            row.press(12f)
-            card.addView(row)
-            CallNotes.get(this, number, r.date)?.let { n ->
-                card.addView(text(n, 14f, col(R.color.text)).apply {
-                    background = round(col(R.color.tonal), 12f); setPadding(px(12), px(8), px(12), px(8))
-                    setOnClickListener { editNote(r.date) }
-                }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(32), 0, 0, px(6)) })
-            }
-        }
-        if (rows.isEmpty()) card.addView(text(getString(R.string.no_recents), 14f, col(R.color.sub)))
-        else card.addView(text(getString(R.string.tap_to_note), 12f, col(R.color.sub)).apply { setPadding(0, px(8), 0, 0) })
-        if (intent.getBooleanExtra("addNote", false) && rows.isNotEmpty()) {
-            intent.removeExtra("addNote")
-            editNote((rows.firstOrNull { it.duration > 0 } ?: rows.first()).date)
-        }
-        body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+            holder.typeIcon.setImageResource(ic)
+            holder.typeIcon.imageTintList = ColorStateList.valueOf(color)
+            holder.typeTv.text = getString(labelRes)
+            holder.metaTv.text = listOf(time(r.date), if (r.duration > 0) dur(r.duration) else "")
+                .filter { it.isNotEmpty() }
+                .joinToString("  ·  ")
 
-        body.addView(text(getString(R.string.block), 15f, col(R.color.danger)).apply {
-            gravity = Gravity.CENTER; setPadding(0, px(14), 0, px(14))
-            setOnClickListener { toast(if (Guard.block(this@CallDetailActivity, number)) R.string.blocked_done else R.string.make_default) }
-        }.press(16f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(16) })
-        if (Guard.installed(this)) body.addView(text(getString(R.string.never_block), 15f, col(R.color.emerald)).apply {
-            gravity = Gravity.CENTER; setPadding(0, px(14), 0, px(14))
-            setOnClickListener { if (Guard.allow(this@CallDetailActivity, number)) toast(R.string.allowed_done) }
-        }.press(16f))
+            if (!item.note.isNullOrBlank()) {
+                holder.noteTv.text = item.note
+                holder.noteTv.visibility = View.VISIBLE
+            } else {
+                holder.noteTv.visibility = View.GONE
+            }
+            return view
+        }
     }
 
     /** Write or change the note for one call. */
@@ -234,6 +520,13 @@ class CallDetailActivity : SahlActivity() {
         sahlNoteDialog(getString(R.string.call_note), CallNotes.get(this, number, date) ?: "", onSave = { txt ->
             CallNotes.set(this, number, date, txt); load()
         })
+    }
+
+    private fun whatsapp(n: String) {
+        val d = Norm.international(n, Sahl.countryCode(this))
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { packageInstalled(it) }
+        if (pkg == null) { toast(R.string.no_whatsapp); return }
+        go(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$d")).setPackage(pkg))
     }
 
     private fun loc() = resources.configuration.locales[0]
@@ -259,8 +552,11 @@ class CallDetailActivity : SahlActivity() {
     }
 
     private fun deleteAll() {
-        android.app.AlertDialog.Builder(this).setMessage(R.string.delete_history_q)
-            .setPositiveButton(R.string.delete_entry) { _, _ ->
+        sahlAlertDialog(
+            title = getString(R.string.delete_entry),
+            message = getString(R.string.delete_history_q),
+            positiveText = getString(R.string.delete_entry),
+            onPositive = {
                 Thread {
                     val key = Norm.phoneKey(number)
                     val ids = ArrayList<Long>()
@@ -272,8 +568,10 @@ class CallDetailActivity : SahlActivity() {
                     } catch (e: Exception) { }
                     runOnUiThread { finish() }
                 }.start()
-            }
-            .setNegativeButton(R.string.cancel, null).show()
+            },
+            negativeText = getString(R.string.cancel),
+            danger = true
+        )
     }
 
     private fun packageInstalled(p: String) = try { packageManager.getPackageInfo(p, 0); true } catch (e: Exception) { false }
@@ -297,13 +595,18 @@ class CallDetailActivity : SahlActivity() {
     private fun exportCsv() {
         val name = (last?.who?.name ?: number).replace(Regex("[^a-zA-Z0-9_-]"), "_")
         try {
-            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("text/csv").putExtra(Intent.EXTRA_TITLE, "Calls-$name.csv"), 41)
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/csv").putExtra(Intent.EXTRA_TITLE, "Calls-$name.csv"),
+                41
+            )
         } catch (e: Exception) { }
     }
 
     @Deprecated("Activity result")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(req, res, data)
         val uri = data?.data ?: return
         if (req != 41 || res != RESULT_OK) return
