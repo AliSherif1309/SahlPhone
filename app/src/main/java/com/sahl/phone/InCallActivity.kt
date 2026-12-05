@@ -94,6 +94,14 @@ class InCallActivity : SahlActivity() {
     private var noteOpen = false
     private var imeVisible = false
     private var currentWarnDanger = false
+    private var previewMode = false
+    private var previewRinging = false
+    private var previewMuted = false
+    private var previewHeld = false
+    private var previewAudioRoute = 0 // 0 = Earpiece, 1 = Speaker, 2 = Bluetooth Demo
+    private var previewStartMs = 0L
+    private var previewNoteText = ""
+    private var previewToggleTv: TextView? = null
 
     private val listener: () -> Unit = { render() }
     private val tick = object : Runnable { override fun run() { renderStatus(); main.postDelayed(this, 1000) } }
@@ -103,16 +111,22 @@ class InCallActivity : SahlActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        CallManager.listeners.add(listener)
-        if (CallManager.primary() == null) { finishAndRemoveTask(); return }
-        if (Build.VERSION.SDK_INT >= 27) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
+        previewMode = intent.getBooleanExtra(EXTRA_PREVIEW, false)
+        if (!previewMode) {
+            CallManager.listeners.add(listener)
+            if (CallManager.primary() == null) { finishAndRemoveTask(); return }
+            if (Build.VERSION.SDK_INT >= 27) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            } else {
+                @Suppress("DEPRECATION")
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            }
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            previewStartMs = System.currentTimeMillis() - 42_000L
+            previewNoteText = if (rtl) "متابعة موعد الاجتماع الساعة ٤ مساءً" else "Follow up on 4 PM meeting agenda"
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT in 30..34) {
             @Suppress("DEPRECATION")
             window.setDecorFitsSystemWindows(false)
@@ -129,6 +143,10 @@ class InCallActivity : SahlActivity() {
                 intArrayOf(col(R.color.w_left), col(R.color.w_right))
             )
             setPadding(px(20), px(12), px(20), px(16))
+        }
+
+        if (previewMode) {
+            root.addView(buildPreviewBar(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
         }
 
         // Top badges (Prayer silence / Held call)
@@ -239,10 +257,15 @@ class InCallActivity : SahlActivity() {
         }
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row1.addView(makeGridTile("mute", R.drawable.ic_mic, getString(R.string.mute)) {
-            CallManager.service?.setMuted(!CallManager.isMuted())
+            if (previewMode) {
+                previewMuted = !previewMuted
+                renderPreview()
+            } else {
+                CallManager.service?.setMuted(!CallManager.isMuted())
+            }
         }.container, LinearLayout.LayoutParams(0, -2, 1f))
-        row1.addView(makeGridTile("audio", R.drawable.ic_volume, currentAudioLabel()) {
-            onAudioPressed()
+        row1.addView(makeGridTile("audio", R.drawable.ic_volume, if (previewMode) previewAudioLabel() else currentAudioLabel()) {
+            if (previewMode) openPreviewAudioPicker() else onAudioPressed()
         }.container, LinearLayout.LayoutParams(0, -2, 1f))
         row1.addView(makeGridTile("pad", R.drawable.ic_dialpad, getString(R.string.keypad)) {
             showPad(padBox.visibility != View.VISIBLE)
@@ -253,14 +276,19 @@ class InCallActivity : SahlActivity() {
             setPadding(0, px(8), 0, 0)
         }
         row2.addView(makeGridTile("hold", R.drawable.ic_pause, getString(R.string.hold)) {
-            val c = CallManager.primary()
-            if (c != null) { if (c.st() == Call.STATE_HOLDING) c.unhold() else c.hold() }
+            if (previewMode) {
+                previewHeld = !previewHeld
+                renderPreview()
+            } else {
+                val c = CallManager.primary()
+                if (c != null) { if (c.st() == Call.STATE_HOLDING) c.unhold() else c.hold() }
+            }
         }.container, LinearLayout.LayoutParams(0, -2, 1f))
         row2.addView(makeGridTile("note", R.drawable.ic_note, getString(R.string.note)) {
             toggleNotePanel(!noteOpen)
         }.container, LinearLayout.LayoutParams(0, -2, 1f))
         row2.addView(makeGridTile("replies", R.drawable.ic_chat, getString(R.string.reply)) {
-            openActiveQuickReplies()
+            if (previewMode) openPreviewQuickReplies() else openActiveQuickReplies()
         }.container, LinearLayout.LayoutParams(0, -2, 1f))
 
         gridCard.addView(row1, LinearLayout.LayoutParams(-1, -2))
@@ -274,15 +302,25 @@ class InCallActivity : SahlActivity() {
             setPadding(0, px(12), 0, 0)
         }
         val addPill = secondaryPill("add", R.drawable.ic_add, R.string.add_call) {
-            startActivity(Intent(this, MainActivity::class.java).putExtra("tab", 0)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (previewMode) {
+                android.widget.Toast.makeText(
+                    this,
+                    if (rtl) "وضع المعاينة · لا يتم إجراء مكالمات" else "Preview Mode · Offline simulation",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                startActivity(Intent(this, MainActivity::class.java).putExtra("tab", 0)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
         }
         val swapPill = secondaryPill("swap", R.drawable.ic_history, R.string.swap) {
+            if (previewMode) return@secondaryPill
             val active = CallManager.calls.firstOrNull { it.st() == Call.STATE_ACTIVE }
             val held = CallManager.calls.firstOrNull { it.st() == Call.STATE_HOLDING }
             if (held != null) { active?.hold(); held.unhold() }
         }
         val mergePill = secondaryPill("merge", R.drawable.ic_people, R.string.merge) {
+            if (previewMode) return@secondaryPill
             val c = CallManager.calls.firstOrNull { it.st() == Call.STATE_ACTIVE } ?: CallManager.primary()
             val other = c?.conferenceableCalls?.firstOrNull()
             if (c != null && other != null) c.conference(other) else c?.mergeConference()
@@ -304,20 +342,38 @@ class InCallActivity : SahlActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
         val extra = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        extra.addView(smallAction(R.drawable.ic_chat, R.string.reply) { replyAndDecline() })
-        extra.addView(smallAction(R.drawable.ic_bell, R.string.remind_me) { remindAndDecline() })
+        extra.addView(smallAction(R.drawable.ic_chat, R.string.reply) {
+            if (previewMode) openPreviewQuickReplies() else replyAndDecline()
+        })
+        extra.addView(smallAction(R.drawable.ic_bell, R.string.remind_me) {
+            if (previewMode) {
+                android.widget.Toast.makeText(
+                    this,
+                    if (rtl) "معاينة التذكير · لم يتم جدولة تذكير فعلي" else "Preview Mode · Reminder simulated",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                remindAndDecline()
+            }
+        })
         ringBox.addView(extra, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(24) })
 
         tapRingBox = LinearLayout(this).apply { gravity = Gravity.CENTER }
         tapRingBox.addView(
             bigButton(R.drawable.ic_call_end, col(R.color.danger), R.string.decline) {
-                CallManager.primary()?.reject(false, null)
+                if (previewMode) finish() else CallManager.primary()?.reject(false, null)
             },
             LinearLayout.LayoutParams(0, -2, 1f)
         )
         tapRingBox.addView(
             bigButton(R.drawable.ic_call, col(R.color.ok), R.string.answer) {
-                CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY)
+                if (previewMode) {
+                    previewRinging = false
+                    previewStartMs = System.currentTimeMillis()
+                    renderPreview()
+                } else {
+                    CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY)
+                }
             },
             LinearLayout.LayoutParams(0, -2, 1f)
         )
@@ -325,8 +381,18 @@ class InCallActivity : SahlActivity() {
 
         slideRingView = SlideToAnswerView(
             this,
-            onAnswer = { CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY) },
-            onDecline = { CallManager.primary()?.reject(false, null) }
+            onAnswer = {
+                if (previewMode) {
+                    previewRinging = false
+                    previewStartMs = System.currentTimeMillis()
+                    renderPreview()
+                } else {
+                    CallManager.primary()?.answer(VideoProfile.STATE_AUDIO_ONLY)
+                }
+            },
+            onDecline = {
+                if (previewMode) finish() else CallManager.primary()?.reject(false, null)
+            }
         )
         ringBox.addView(slideRingView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
         root.addView(ringBox, LinearLayout.LayoutParams(-1, -2))
@@ -334,10 +400,12 @@ class InCallActivity : SahlActivity() {
         setContentView(root)
         installEdgeToEdgeInsets()
 
-        val pm = getSystemService(PowerManager::class.java)
-        if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
-            prox = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "sahl:prox").apply {
-                setReferenceCounted(false)
+        if (!previewMode) {
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                prox = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "sahl:prox").apply {
+                    setReferenceCounted(false)
+                }
             }
         }
     }
@@ -492,9 +560,11 @@ class InCallActivity : SahlActivity() {
                     }
                     setOnClickListener {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        CallManager.primary()?.let { c ->
-                            c.playDtmfTone(ch)
-                            main.postDelayed({ c.stopDtmfTone() }, 150)
+                        if (!previewMode) {
+                            CallManager.primary()?.let { c ->
+                                c.playDtmfTone(ch)
+                                main.postDelayed({ c.stopDtmfTone() }, 150)
+                            }
                         }
                         dtmfTv.append(digit)
                     }
@@ -606,6 +676,11 @@ class InCallActivity : SahlActivity() {
     private fun endCallPill(): LinearLayout {
         val bg = round(col(R.color.danger), 32f)
         val mask = round(0xFF000000.toInt(), 32f)
+        val label = if (previewMode) {
+            if (rtl) "إنهاء المعاينة" else "End Preview"
+        } else {
+            getString(R.string.end)
+        }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -613,12 +688,12 @@ class InCallActivity : SahlActivity() {
             elevation = 4f * dp
             setPadding(px(32), px(15), px(34), px(15))
             addView(icon(R.drawable.ic_call_end, white, 26))
-            addView(text(getString(R.string.end), 16f, white, true).apply {
+            addView(text(label, 16f, white, true).apply {
                 setPaddingRelative(px(10), 0, 0, 0)
             })
             isClickable = true
             isFocusable = true
-            setOnClickListener { CallManager.primary()?.disconnect() }
+            setOnClickListener { if (previewMode) finish() else CallManager.primary()?.disconnect() }
         }
     }
 
@@ -683,8 +758,9 @@ class InCallActivity : SahlActivity() {
         } else {
             refreshInfoCardVisibility()
         }
+        val isRinging = if (previewMode) previewRinging else CallManager.primary()?.st() == Call.STATE_RINGING
         activeBox.visibility = when {
-            CallManager.primary()?.st() == Call.STATE_RINGING -> View.GONE
+            isRinging -> View.GONE
             imeVisible && noteOpen -> View.GONE
             else -> View.VISIBLE
         }
@@ -702,10 +778,29 @@ class InCallActivity : SahlActivity() {
         if (on && noteOpen) toggleNotePanel(false)
         padBox.visibility = if (on) View.VISIBLE else View.GONE
         syncCompactMode()
-        render()
+        if (previewMode) renderPreview() else render()
     }
 
     private fun toggleNotePanel(open: Boolean) {
+        if (previewMode) {
+            if (open) {
+                if (padBox.visibility == View.VISIBLE) padBox.visibility = View.GONE
+                if (noteEdit.text.isNullOrEmpty() && previewNoteText.isNotEmpty()) {
+                    noteEdit.setText(previewNoteText)
+                    noteEdit.setSelection(previewNoteText.length)
+                }
+                noteOpen = true
+                notePanel.visibility = View.VISIBLE
+                noteEdit.requestFocus()
+            } else {
+                noteOpen = false
+                notePanel.visibility = View.GONE
+                hideKeyboard()
+            }
+            syncCompactMode()
+            renderPreview()
+            return
+        }
         if (open) {
             val call = CallManager.primary() ?: return
             val num = call.number()
@@ -735,6 +830,32 @@ class InCallActivity : SahlActivity() {
     }
 
     private fun saveInCallNote(copy: Boolean = false, toContact: Boolean = false, closeAfter: Boolean = false) {
+        if (previewMode) {
+            val txt = noteEdit.text.toString().trim()
+            previewNoteText = txt
+            if (txt.isNotEmpty()) {
+                notePreviewTv.text = txt
+                notePreviewTv.visibility = View.VISIBLE
+            } else {
+                notePreviewTv.visibility = View.GONE
+            }
+            if (copy && txt.isNotEmpty()) {
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("note", txt))
+                toast(R.string.copied)
+            }
+            if (toContact && txt.isNotEmpty()) {
+                android.widget.Toast.makeText(
+                    this,
+                    if (rtl) "وضع المعاينة · لم يتم تعديل جهات الاتصال" else "Preview Mode · Contact not modified",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            if (closeAfter || copy || toContact) {
+                toggleNotePanel(false)
+            }
+            return
+        }
         val call = CallManager.primary() ?: return
         val num = call.number()
         if (num.isBlank()) return
@@ -778,6 +899,7 @@ class InCallActivity : SahlActivity() {
         when {
             noteOpen -> toggleNotePanel(false)
             padBox.visibility == View.VISIBLE -> showPad(false)
+            previewMode -> finish()
             CallManager.primary() != null -> moveTaskToBack(true)
             else -> @Suppress("DEPRECATION") super.onBackPressed()
         }
@@ -960,13 +1082,176 @@ class InCallActivity : SahlActivity() {
         }
     }
 
+    // ---------- Offline Preview Mode helpers (never touches Calls/Telecom/AudioManager/CallLog) ----------
+
+    private fun buildPreviewBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0x38051612, 20f, col(R.color.w_gold))
+            setPadding(px(12), px(6), px(8), px(6))
+        }
+        bar.addView(
+            text(if (rtl) "وضع المعاينة" else "Preview Mode", 12f, col(R.color.w_gold), true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        val toggle = text("", 11.5f, white, true).apply {
+            background = round(0x2EFFFFFF, 14f, glassStroke)
+            setPadding(px(10), px(5), px(10), px(5))
+            maxLines = 1
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                previewRinging = !previewRinging
+                if (previewRinging) {
+                    if (noteOpen) toggleNotePanel(false)
+                    if (padBox.visibility == View.VISIBLE) padBox.visibility = View.GONE
+                } else {
+                    previewStartMs = System.currentTimeMillis() - 42_000L
+                }
+                renderPreview()
+            }
+        }
+        previewToggleTv = toggle
+        bar.addView(toggle, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(6) })
+
+        val exitBtn = text(if (rtl) "إنهاء" else "End Preview", 11.5f, white, true).apply {
+            background = round(col(R.color.danger), 14f)
+            setPadding(px(10), px(5), px(10), px(5))
+            maxLines = 1
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { finish() }
+        }
+        bar.addView(exitBtn)
+        return bar
+    }
+
+    private fun previewAudioLabel(): String = when (previewAudioRoute) {
+        1 -> getString(R.string.speaker)
+        2 -> if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
+        else -> earpieceLabel()
+    }
+
+    private fun openPreviewAudioPicker() {
+        val routes = listOf(
+            earpieceLabel(),
+            getString(R.string.speaker),
+            if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
+        )
+        sahlChoiceSheet(previewAudioLabel(), routes, previewAudioRoute) { idx ->
+            previewAudioRoute = idx
+            renderPreview()
+        }
+    }
+
+    private fun openPreviewQuickReplies() {
+        val items = QuickReplies.list(this)
+        sahlChoiceSheet(getString(R.string.quick_replies), items) { i ->
+            android.widget.Toast.makeText(
+                this,
+                (if (rtl) "معاينة الرد: " else "Preview reply: ") + items[i],
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun renderPreview() {
+        if (isFinishing || isDestroyed) return
+        val mockName = if (rtl) "أحمد المنصور" else "Ahmed Al-Mansoor"
+        val mockNumber = "+974 5512 3456"
+        val mockCountry = if (rtl) "قطر" else "Qatar"
+
+        nameTv.text = mockName
+        numberTv.text = "$mockNumber  ·  $mockCountry"
+        numberTv.visibility = View.VISIBLE
+        avatarBox.background = oval(avatarColor(mockName))
+        avatarLetter.text = Norm.section(mockName).let { if (it == "#") "A" else it }
+        avatarImg.setImageDrawable(null)
+        avatarLetter.visibility = View.VISIBLE
+
+        simBadgeTv.text = "${getString(R.string.sim_n, 1)} · Ooredoo"
+        simBadgeTv.visibility = View.VISIBLE
+
+        warnTv.text = if (rtl) "تنبيه معاينة · مكالمة تجريبية" else "Preview Alert · Verified Caller"
+        warnTv.background = round(0x26D4AF37, 12f)
+        warnTv.setTextColor(col(R.color.w_gold))
+        warnTv.visibility = View.VISIBLE
+        factsTv.text = if (rtl) "١٢ مكالمة · آخر مكالمة أمس" else "12 calls · Last call yesterday"
+        factsTv.visibility = View.VISIBLE
+        if (previewNoteText.isNotBlank()) {
+            notePreviewTv.text = previewNoteText
+            notePreviewTv.visibility = View.VISIBLE
+        } else {
+            notePreviewTv.visibility = View.GONE
+        }
+        infoCard.background = round(cardFill, 18f, cardStroke)
+
+        previewToggleTv?.text = if (previewRinging) {
+            if (rtl) "وضع: مكالمة نشطة" else "Switch: Active Call"
+        } else {
+            if (rtl) "وضع: رنين (اسحب)" else "Switch: Ringing"
+        }
+
+        ringBox.visibility = if (previewRinging) View.VISIBLE else View.GONE
+        if (previewRinging) {
+            tapRingBox.visibility = View.GONE
+            slideRingView.visibility = View.VISIBLE
+        }
+        activeBox.visibility = when {
+            previewRinging -> View.GONE
+            imeVisible && noteOpen -> View.GONE
+            else -> View.VISIBLE
+        }
+        prayerTv.visibility = View.GONE
+        heldTv.visibility = View.GONE
+
+        setTileState("mute", previewMuted)
+        setTileState(
+            "audio",
+            previewAudioRoute != 0,
+            iconRes = if (previewAudioRoute == 2) R.drawable.ic_bluetooth else R.drawable.ic_volume,
+            labelText = previewAudioLabel()
+        )
+        setTileState("pad", padBox.visibility == View.VISIBLE)
+        setTileState("hold", previewHeld)
+        setTileState("note", noteOpen || notePreviewTv.visibility == View.VISIBLE)
+        setTileState("replies", false)
+
+        secondaryPills["swap"]?.visibility = View.GONE
+        secondaryPills["merge"]?.visibility = View.GONE
+
+        syncCompactMode()
+        renderPreviewStatus()
+    }
+
+    private fun renderPreviewStatus() {
+        statusTv.text = when {
+            previewRinging -> getString(R.string.incoming)
+            previewHeld -> getString(R.string.on_hold)
+            else -> {
+                val s = ((System.currentTimeMillis() - previewStartMs) / 1000).coerceAtLeast(0)
+                if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
+            }
+        }
+    }
+
     companion object {
         @Volatile var isForeground = false
+        const val EXTRA_PREVIEW = "com.sahl.phone.extra.PREVIEW_IN_CALL"
     }
 
     override fun onResume() {
         super.onResume()
         visible = true
+        if (previewMode) {
+            main.post(tick)
+            renderPreview()
+            return
+        }
         isForeground = true
         if (CallManager.primary() == null) { finishAndRemoveTask(); return }
         main.post(tick)
@@ -976,16 +1261,18 @@ class InCallActivity : SahlActivity() {
     override fun onPause() {
         super.onPause()
         visible = false
-        isForeground = false
+        if (!previewMode) isForeground = false
         main.removeCallbacks(tick)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        CallManager.listeners.remove(listener)
+        if (!previewMode) {
+            CallManager.listeners.remove(listener)
+            prox?.release()
+        }
         main.removeCallbacks(finishTask)
         main.removeCallbacks(tick)
-        prox?.release()
     }
 
     private fun render() {
@@ -1143,6 +1430,10 @@ class InCallActivity : SahlActivity() {
     }
 
     private fun renderStatus() {
+        if (previewMode) {
+            renderPreviewStatus()
+            return
+        }
         val call = CallManager.primary() ?: return
         statusTv.text = when (call.st()) {
             Call.STATE_RINGING -> getString(R.string.incoming)

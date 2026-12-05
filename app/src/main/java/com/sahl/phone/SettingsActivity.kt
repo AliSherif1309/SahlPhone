@@ -11,6 +11,9 @@ import android.widget.*
 
 class SettingsActivity : SahlActivity() {
     private lateinit var body: LinearLayout
+    private var healthSheet: PhoneHealthCheck.SheetHandle? = null
+    private var healthBadgeTv: TextView? = null
+    private var isAr: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,6 +25,7 @@ class SettingsActivity : SahlActivity() {
 
         val p = Sahl.prefs(this)
         val ar = resources.configuration.locales[0].language == "ar"
+        isAr = ar
 
         fun addToggle(parent: LinearLayout, labelRes: Int, key: String, def: Boolean, enabled: Boolean = true) {
             parent.addView(sahlToggleRow(getString(labelRes), p.getBoolean(key, def), enabled = enabled) { on ->
@@ -104,6 +108,30 @@ class SettingsActivity : SahlActivity() {
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2); bottomMargin = px(4) })
         }
 
+        addDivider(general)
+        val healthBadge = text("", 12f, col(R.color.ok), true).apply {
+            setPadding(px(10), px(5), px(10), px(5))
+            maxLines = 1
+        }
+        healthBadgeTv = healthBadge
+        val setupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), px(10), px(4), px(10))
+            addView(
+                text(if (ar) "الإعداد والأذونات" else "Setup & Permissions", 15f, col(R.color.text), true).apply {
+                    setPaddingRelative(0, 0, px(10), 0)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            addView(healthBadge)
+        }.press(14f)
+        setupRow.setOnClickListener {
+            healthSheet = PhoneHealthCheck.showSheet(this@SettingsActivity)
+        }
+        general.addView(setupRow)
+        refreshHealthSummary()
+
         // 2. Calls & Protection
         val calls = section(if (ar) "المكالمات والحماية" else "Calls & Protection")
         calls.addView(subLabel(R.string.prayer_silence))
@@ -148,6 +176,13 @@ class SettingsActivity : SahlActivity() {
             "headset" to getString(R.string.announce_headset),
             "always" to getString(R.string.announce_always)
         ), "announce_caller", defaultVal = "off", restart = false)
+        addDivider(calls)
+        calls.addView(pillButton(if (ar) "معاينة شاشة المكالمة" else "Preview In-Call UI", PillStyle.TONAL) {
+            startActivity(
+                Intent(this@SettingsActivity, InCallActivity::class.java)
+                    .putExtra(InCallActivity.EXTRA_PREVIEW, true)
+            )
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4); bottomMargin = px(4) })
 
         // 3. Smart Tools & Reminders
         val smart = section(if (ar) "الأدوات الذكية والتذكيرات" else "Smart Tools & Reminders")
@@ -197,7 +232,44 @@ class SettingsActivity : SahlActivity() {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("text/csv").putExtra(Intent.EXTRA_TITLE, title), 50)
             } catch (e: Exception) { }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2); bottomMargin = px(4) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2); bottomMargin = px(6) })
+
+        val backupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        backupRow.addView(
+            pillButton(if (ar) "تصدير النسخة الاحتياطية" else "Export Backup", PillStyle.TONAL) {
+                try {
+                    startActivityForResult(
+                        Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("application/json")
+                            .putExtra(Intent.EXTRA_TITLE, PhoneBackup.DEFAULT_FILENAME),
+                        51
+                    )
+                } catch (_: Exception) { }
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(6) }
+        )
+        backupRow.addView(
+            pillButton(if (ar) "استيراد نسخة احتياطية" else "Import Backup", PillStyle.OUTLINED) {
+                try {
+                    startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*")
+                            .putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf("application/json", "text/plain", "application/octet-stream")
+                            ),
+                        52
+                    )
+                } catch (_: Exception) { }
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        data.addView(backupRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(4) })
 
         addDivider(data)
         data.addView(text(getString(R.string.version, BuildConfig.VERSION_NAME), 13.5f, col(R.color.sub)).apply {
@@ -213,6 +285,31 @@ class SettingsActivity : SahlActivity() {
             setPadding(px(4), 0, px(4), px(4))
         })
         data.addView(SahlUnionApps.strip(this))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshHealthSummary()
+        healthSheet?.refresh()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshHealthSummary()
+        healthSheet?.refresh()
+    }
+
+    private fun refreshHealthSummary() {
+        val tv = healthBadgeTv ?: return
+        val (label, ready) = PhoneHealthCheck.summary(this, isAr)
+        tv.text = label
+        val amberText = 0xFFB45309.toInt()
+        tv.setTextColor(if (ready) col(R.color.ok) else amberText)
+        tv.background = round(
+            if (ready) 0x201E9E63 else 0x24F59E0B,
+            12f,
+            if (ready) 0x661E9E63 else 0x66F59E0B
+        )
     }
 
     private fun section(title: String, first: Boolean = false): LinearLayout {
@@ -241,32 +338,98 @@ class SettingsActivity : SahlActivity() {
     @Deprecated("Activity result")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        if (req == PhoneHealthCheck.REQ_ROLE_DIALER) {
+            refreshHealthSummary()
+            healthSheet?.refresh()
+            return
+        }
         val uri = data?.data ?: return
-        if (req != 50 || res != RESULT_OK) return
-        Thread {
-            val list = try { Data.recents(this, 500) } catch (e: Exception) { emptyList() }
-            try {
-                contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w ->
-                    w.write("Date,Time,Name,Number,Type,DurationSec,Note\n")
-                    val df = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
-                    val tf = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
-                    for (r in list) {
-                        val z = java.time.Instant.ofEpochMilli(r.date).atZone(java.time.ZoneId.systemDefault())
-                        val nm = (Lookup.caller(this, r.number).name ?: r.name ?: "").replace("\"", "\"\"")
-                        val t = when (r.type) {
-                            android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
-                            android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
-                            android.provider.CallLog.Calls.REJECTED_TYPE -> "Rejected"
-                            android.provider.CallLog.Calls.BLOCKED_TYPE -> "Blocked"
-                            else -> "Incoming"
+        if (res != RESULT_OK) return
+        when (req) {
+            50 -> Thread {
+                val list = try { Data.recents(this, 500) } catch (e: Exception) { emptyList() }
+                try {
+                    contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w ->
+                        w.write("Date,Time,Name,Number,Type,DurationSec,Note\n")
+                        val df = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                        val tf = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
+                        for (r in list) {
+                            val z = java.time.Instant.ofEpochMilli(r.date).atZone(java.time.ZoneId.systemDefault())
+                            val nm = (Lookup.caller(this, r.number).name ?: r.name ?: "").replace("\"", "\"\"")
+                            val t = when (r.type) {
+                                android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+                                android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
+                                android.provider.CallLog.Calls.REJECTED_TYPE -> "Rejected"
+                                android.provider.CallLog.Calls.BLOCKED_TYPE -> "Blocked"
+                                else -> "Incoming"
+                            }
+                            val note = (CallNotes.get(this, r.number, r.date) ?: "").replace("\"", "\"\"")
+                            w.write("${z.format(df)},${z.format(tf)},\"$nm\",\"${r.number}\",$t,${r.duration},\"$note\"\n")
                         }
-                        val note = (CallNotes.get(this, r.number, r.date) ?: "").replace("\"", "\"\"")
-                        w.write("${z.format(df)},${z.format(tf)},\"$nm\",\"${r.number}\",$t,${r.duration},\"$note\"\n")
+                    }
+                    runOnUiThread { Toast.makeText(this, getString(R.string.exported_csv, list.size), Toast.LENGTH_LONG).show() }
+                } catch (_: Exception) { }
+            }.start()
+
+            51 -> Thread {
+                val ok = try {
+                    val payload = PhoneBackup.exportPrefs(this)
+                    contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(payload) }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                runOnUiThread {
+                    val msg = if (ok) {
+                        if (isAr) "تم تصدير النسخة الاحتياطية بنجاح" else "Backup exported successfully"
+                    } else {
+                        if (isAr) "فشل تصدير النسخة الاحتياطية" else "Failed to export backup"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }.start()
+
+            52 -> Thread {
+                val rawText = try {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val parsed = PhoneBackup.parseBackup(rawText)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when (parsed) {
+                        is PhoneBackup.ParseResult.Error -> {
+                            val msg = if (isAr) "ملف النسخة الاحتياطية غير صالح" else "Invalid backup file: ${parsed.reason}"
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        }
+                        is PhoneBackup.ParseResult.Ok -> {
+                            val count = parsed.entries.size
+                            sahlAlertDialog(
+                                title = if (isAr) "استعادة النسخة الاحتياطية؟" else "Restore Backup?",
+                                message = if (isAr) {
+                                    "تم العثور على $count عنصر من الإعدادات والبيانات. سيتم تحديث القيم المطابقة دون مسح سجل المكالمات."
+                                } else {
+                                    "Found $count settings & records to restore. Existing matching preferences will be updated."
+                                },
+                                positiveText = if (isAr) "استعادة" else "Restore",
+                                onPositive = {
+                                    val restored = PhoneBackup.applyBackup(Sahl.prefs(this), parsed)
+                                    val doneMsg = if (isAr) {
+                                        "تمت استعادة $restored عنصر بنجاح"
+                                    } else {
+                                        "Restored $restored items"
+                                    }
+                                    Toast.makeText(this, doneMsg, Toast.LENGTH_LONG).show()
+                                    recreate()
+                                },
+                                negativeText = getString(R.string.cancel)
+                            )
+                        }
                     }
                 }
-                runOnUiThread { Toast.makeText(this, getString(R.string.exported_csv, list.size), Toast.LENGTH_LONG).show() }
-            } catch (e: Exception) { }
-        }.start()
+            }.start()
+        }
     }
 
     private fun showSpeedDialManager() {
