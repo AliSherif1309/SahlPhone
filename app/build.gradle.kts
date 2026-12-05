@@ -4,7 +4,7 @@ plugins {
 }
 android {
     namespace = "com.sahl.phone"
-    compileSdk = 34
+    compileSdk = 35
     defaultConfig {
         applicationId = "com.sahl.phone"
         minSdk = 26
