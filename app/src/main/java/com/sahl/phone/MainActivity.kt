@@ -214,15 +214,24 @@ class MainActivity : SahlActivity() {
     /** Recents are saved so the list shows instantly next time while it refreshes. */
     private fun saveCache(r: List<Recent>) {
         val a = org.json.JSONArray()
-        for (x in r.take(80)) a.put(org.json.JSONObject().put("n", x.number).put("nm", x.name ?: "").put("t", x.type).put("d", x.date)
-            .put("du", x.duration).put("c", x.count))
+        for (x in r.take(80)) {
+            val obj = org.json.JSONObject().put("n", x.number).put("nm", x.name ?: "").put("t", x.type).put("d", x.date)
+                .put("du", x.duration).put("c", x.count)
+            if (!x.accountId.isNullOrEmpty()) obj.put("a", x.accountId)
+            if (x.subIds.isNotEmpty()) obj.put("s", org.json.JSONArray(x.subIds))
+            a.put(obj)
+        }
         Sahl.prefs(this).edit().putString("recents_cache", a.toString()).apply()
     }
 
     private fun readCache(): List<Recent> = try {
         val a = org.json.JSONArray(Sahl.prefs(this).getString("recents_cache", "[]"))
-        (0 until a.length()).map { a.getJSONObject(it) }.map {
-            Recent(emptyList(), it.getString("n"), it.getString("nm").ifEmpty { null }, it.getInt("t"), it.getLong("d"), it.getLong("du"), it.getInt("c"))
+        (0 until a.length()).map { a.getJSONObject(it) }.map { obj ->
+            val subs = obj.optJSONArray("s")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").ifEmpty { null } }
+            } ?: emptyList()
+            Recent(emptyList(), obj.getString("n"), obj.getString("nm").ifEmpty { null }, obj.getInt("t"),
+                obj.getLong("d"), obj.getLong("du"), obj.getInt("c"), obj.optString("a", "").ifEmpty { null }, subs)
         }
     } catch (e: Exception) { emptyList() }
 
@@ -468,8 +477,7 @@ class MainActivity : SahlActivity() {
             3 to getString(R.string.with_notes),
             4 to getString(R.string.unknown)
         )
-        val simCount = try { getSystemService(TelecomManager::class.java).callCapablePhoneAccounts.size } catch (e: Exception) { 0 }
-        if (simCount >= 2) {
+        if (SimMatcher.fromContext(this).hasDualSim()) {
             filterSpecs.add(5 to getString(R.string.sim_n, 1))
             filterSpecs.add(6 to getString(R.string.sim_n, 2))
         }
@@ -531,6 +539,7 @@ class MainActivity : SahlActivity() {
         chips.addView(dateChip, LinearLayout.LayoutParams(-2, -2))
         box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
 
+        val recentsArea = FrameLayout(this)
         val lv = ListView(this).apply {
             divider = null; selector = android.graphics.drawable.ColorDrawable(0)
             clipToPadding = false; setPadding(0, 0, 0, px(12))
@@ -539,7 +548,37 @@ class MainActivity : SahlActivity() {
         lv.addHeaderView(FrameLayout(this).apply { addView(week, FrameLayout.LayoutParams(-1, -2)) }, null, false)
         val adapter = RecentsAdapter(filteredRecents())
         lv.adapter = adapter
-        box.addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
+        recentsArea.addView(lv, FrameLayout.LayoutParams(-1, -1))
+
+        val emptyTitle = text("", 15f, col(R.color.sub)).apply {
+            gravity = Gravity.CENTER
+            setPadding(px(24), px(12), px(24), 0)
+        }
+        val showAllBtn = text(getString(R.string.show_all), 13.5f, col(R.color.emerald), true).apply {
+            background = round(col(R.color.tonal), 18f, col(R.color.line))
+            setPadding(px(18), px(8), px(18), px(8))
+            visibility = View.GONE
+            setOnClickListener {
+                recentFilter = 0
+                dateFilter = 0
+                pickedDay = null
+                if (recentQuery.isNotEmpty()) {
+                    recentQuery = ""
+                    searchEt.setText("")
+                }
+                applyFilter()
+            }
+        }.press(18f)
+        val emptyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            addView(icon(R.drawable.ic_history, col(R.color.line), 56))
+            addView(emptyTitle)
+            addView(showAllBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(14) })
+        }
+        recentsArea.addView(emptyBox, FrameLayout.LayoutParams(-1, -1))
+        box.addView(recentsArea, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val stoppedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         box.addView(stoppedBox, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -557,6 +596,22 @@ class MainActivity : SahlActivity() {
             val visualChange = force || !sameRecents(next, adapter.list)
             adapter.list = next
             if (visualChange) adapter.notifyDataSetChanged()
+            val isEmpty = next.isEmpty()
+            lv.visibility = if (isEmpty) View.GONE else View.VISIBLE
+            emptyBox.visibility = if (isEmpty) View.VISIBLE else View.GONE
+            if (isEmpty) {
+                val hasActiveFilter = recentFilter != 0 || dateFilter != 0 || recentQuery.isNotBlank()
+                emptyTitle.text = when {
+                    recentQuery.isNotBlank() || dateFilter != 0 -> getString(R.string.no_matching_calls)
+                    recentFilter == 5 -> getString(R.string.no_calls_sim, 1)
+                    recentFilter == 6 -> getString(R.string.no_calls_sim, 2)
+                    recentFilter != 0 -> getString(R.string.no_matching_calls)
+                    else -> getString(R.string.no_recents)
+                }
+                showAllBtn.visibility = if (hasActiveFilter) View.VISIBLE else View.GONE
+            } else if (force) {
+                lv.setSelection(0)
+            }
             updateWeekVisibility()
         }
 
@@ -576,9 +631,9 @@ class MainActivity : SahlActivity() {
             val isStopped = recentFilter == 7
             search.visibility = if (isStopped) View.GONE else View.VISIBLE
             dateChip.visibility = if (isStopped) View.GONE else View.VISIBLE
-            lv.visibility = if (isStopped) View.GONE else View.VISIBLE
+            recentsArea.visibility = if (isStopped) View.GONE else View.VISIBLE
             stoppedBox.visibility = if (isStopped) View.VISIBLE else View.GONE
-            if (isStopped) refreshStopped?.invoke() else refreshRecents?.invoke(false)
+            if (isStopped) refreshStopped?.invoke() else refreshRecents?.invoke(true)
         }
 
         content.addView(box)
@@ -591,9 +646,7 @@ class MainActivity : SahlActivity() {
     private fun filteredRecents(): List<Recent> {
         val today = LocalDate.now()
         val noteAllKeys = if (recentFilter == 3) CallNotes.allKeys(this) else emptySet()
-        val simIds = if (recentFilter == 5 || recentFilter == 6) {
-            try { getSystemService(TelecomManager::class.java).callCapablePhoneAccounts.map { it.id } } catch (e: Exception) { emptyList() }
-        } else emptyList()
+        val simMatcher = if (recentFilter == 5 || recentFilter == 6) SimMatcher.fromContext(this) else null
         val unreturnedKeys = if (recentFilter == 2) {
             val latestOut = HashMap<String, Long>()
             for (r in recents) if (r.type == CallLog.Calls.OUTGOING_TYPE && r.number.isNotBlank()) {
@@ -613,8 +666,8 @@ class MainActivity : SahlActivity() {
                     r.number.isNotBlank() && Norm.phoneKey(r.number) in unreturnedKeys
                 3 -> r.number.isNotBlank() && Norm.phoneKey(r.number) in noteAllKeys
                 4 -> r.number.isNotBlank() && !Lookup.caller(this, r.number).saved
-                5 -> simIds.getOrNull(0)?.let { id -> r.accountId == id } ?: false
-                6 -> simIds.getOrNull(1)?.let { id -> r.accountId == id } ?: false
+                5 -> simMatcher?.matchesSlot(0, r.accountId, r.subIds) == true
+                6 -> simMatcher?.matchesSlot(1, r.accountId, r.subIds) == true
                 else -> true
             }
         }.filter { r ->

@@ -45,7 +45,7 @@ data class Person(
 }
 
 data class Recent(val ids: List<Long>, val number: String, val name: String?, val type: Int, val date: Long,
-                  val duration: Long, val count: Int, val accountId: String? = null)
+                  val duration: Long, val count: Int, val accountId: String? = null, val subIds: List<String> = emptyList())
 
 object Data {
     private const val T9 = "22233344455566677778889999"
@@ -191,22 +191,62 @@ object Data {
         } catch (e: Exception) { null }
     }
 
+    private val STANDARD_RECENTS_PROJECTION = arrayOf(
+        CallLog.Calls._ID,
+        CallLog.Calls.NUMBER,
+        CallLog.Calls.CACHED_NAME,
+        CallLog.Calls.TYPE,
+        CallLog.Calls.DATE,
+        CallLog.Calls.DURATION,
+        CallLog.Calls.PHONE_ACCOUNT_ID
+    )
+    private val OEM_SIM_COLUMNS = arrayOf("subscription_id", "sub_id", "simid")
+
     fun recents(c: Context, limit: Int = 300): List<Recent> {
         val out = ArrayList<Recent>()
-        c.contentResolver.query(CallLog.Calls.CONTENT_URI,
-            arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.TYPE,
-                CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.PHONE_ACCOUNT_ID),
-            null, null, CallLog.Calls.DATE + " DESC")?.use {
-            while (it.moveToNext() && out.size < limit) {
-                val id = it.getLong(0); val num = it.getString(1) ?: ""; val type = it.getInt(3); val dur = it.getLong(5)
-                val accId = it.getString(6)
+        val sort = CallLog.Calls.DATE + " DESC"
+        val cursor = try {
+            c.contentResolver.query(CallLog.Calls.CONTENT_URI, null, null, null, sort)
+        } catch (_: IllegalArgumentException) {
+            c.contentResolver.query(CallLog.Calls.CONTENT_URI, STANDARD_RECENTS_PROJECTION, null, null, sort)
+        }
+        cursor?.use { cur ->
+            val idIdx = cur.getColumnIndex(CallLog.Calls._ID)
+            val numIdx = cur.getColumnIndex(CallLog.Calls.NUMBER)
+            val nameIdx = cur.getColumnIndex(CallLog.Calls.CACHED_NAME)
+            val typeIdx = cur.getColumnIndex(CallLog.Calls.TYPE)
+            val dateIdx = cur.getColumnIndex(CallLog.Calls.DATE)
+            val durIdx = cur.getColumnIndex(CallLog.Calls.DURATION)
+            val accIdx = cur.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
+            val oemIndices = OEM_SIM_COLUMNS.map { cur.getColumnIndex(it) }.filter { it >= 0 }
+
+            while (cur.moveToNext() && out.size < limit) {
+                val id = if (idIdx >= 0) cur.getLong(idIdx) else 0L
+                val num = if (numIdx >= 0) cur.getString(numIdx) ?: "" else ""
+                val cachedName = if (nameIdx >= 0) cur.getString(nameIdx)?.takeIf { s -> s.isNotBlank() } else null
+                val type = if (typeIdx >= 0) cur.getInt(typeIdx) else 0
+                val date = if (dateIdx >= 0) cur.getLong(dateIdx) else 0L
+                val dur = if (durIdx >= 0) cur.getLong(durIdx) else 0L
+                val accId = if (accIdx >= 0 && !cur.isNull(accIdx)) cur.getString(accIdx) else null
+                val extraSubIds = if (oemIndices.isEmpty()) emptyList() else {
+                    val seen = ArrayList<String>(oemIndices.size)
+                    val accTrim = accId?.trim()
+                    for (idx in oemIndices) {
+                        val v = try {
+                            if (!cur.isNull(idx)) cur.getString(idx)?.trim() else null
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (!v.isNullOrEmpty() && v != accTrim && v !in seen) seen.add(v)
+                    }
+                    seen
+                }
                 val last = out.lastOrNull()
                 // Group back-to-back calls from the same number of the same kind
                 if (last != null && Norm.phoneKey(last.number) == Norm.phoneKey(num) && last.type == type &&
                     (type != CallLog.Calls.OUTGOING_TYPE || (last.duration > 0) == (dur > 0))) {
                     out[out.size - 1] = last.copy(ids = last.ids + id, count = last.count + 1)
-                } else out.add(Recent(listOf(id), num, it.getString(2)?.takeIf { s -> s.isNotBlank() }, type,
-                    it.getLong(4), dur, 1, accId))
+                } else out.add(Recent(listOf(id), num, cachedName, type, date, dur, 1, accId, extraSubIds))
             }
         }
         return out
