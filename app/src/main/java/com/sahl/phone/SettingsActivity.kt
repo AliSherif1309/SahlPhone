@@ -170,6 +170,7 @@ class SettingsActivity : SahlActivity() {
         addToggle(calls, R.string.slide_to_answer_setting, "slide_to_answer", true)
         addToggle(calls, R.string.vibrate_connect_setting, "vibrate_connect", true)
         addToggle(calls, R.string.sim_memory_setting, "sim_memory", true)
+        addToggle(calls, R.string.bt_auto_reconnect_setting, BtCallRecoveryPolicy.PREF_KEY, true)
         addDivider(calls)
         addChoice(calls, R.string.announce_caller, listOf(
             "off" to getString(R.string.announce_off),

@@ -215,4 +215,7 @@
     <string name="no_calls_sim">لا توجد مكالمات على شريحة %1$d</string>
     <string name="no_matching_calls">لا توجد مكالمات مطابقة</string>
     <string name="show_all">عرض الكل</string>
+    <string name="bt_reconnecting">جاري إعادة ربط البلوتوث...</string>
+    <string name="bt_reconnect">ربط البلوتوث</string>
+    <string name="bt_auto_reconnect_setting">إعادة ربط البلوتوث تلقائياً في المكالمات</string>
 </resources>
