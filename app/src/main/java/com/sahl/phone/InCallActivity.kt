@@ -67,6 +67,7 @@ class InCallActivity : SahlActivity() {
     private lateinit var prayerTv: TextView
     private lateinit var warnTv: TextView
     private lateinit var heldTv: TextView
+    private lateinit var btRecoveryTv: TextView
     private lateinit var extraRow: LinearLayout
     private lateinit var avatarLetter: TextView
     private lateinit var avatarImg: ImageView
@@ -157,6 +158,11 @@ class InCallActivity : SahlActivity() {
 
         heldTv = glassPill("", glassFill, glassStroke, white).apply { visibility = View.GONE }
         root.addView(heldTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(8) })
+
+        btRecoveryTv = glassPill(getString(R.string.bt_reconnecting), 0x33D4AF37, col(R.color.w_gold), col(R.color.w_gold)).apply {
+            visibility = View.GONE
+        }
+        root.addView(btRecoveryTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(8) })
 
         // Caller identity section
         val (f, iv, letter) = avatar(108)
@@ -295,11 +301,24 @@ class InCallActivity : SahlActivity() {
         gridCard.addView(row2, LinearLayout.LayoutParams(-1, -2))
         activeBox.addView(gridCard, LinearLayout.LayoutParams(-1, -2))
 
-        // Secondary contextual pill row: Add call · Swap · Merge
+        // Secondary contextual pill row: Reconnect BT · Add call · Swap · Merge
         extraRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(0, px(12), 0, 0)
+        }
+        val btReconnectPill = secondaryPill("bt_reconnect", R.drawable.ic_bluetooth, R.string.bt_reconnect) {
+            if (previewMode) {
+                previewAudioRoute = 2
+                renderPreview()
+            } else {
+                CallManager.reconnectBluetoothNow()
+            }
+        }.apply {
+            val bg = round(0x33D4AF37, 20f, col(R.color.w_gold))
+            val mask = round(0xFF000000.toInt(), 20f)
+            background = RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), bg, mask)
+            visibility = View.GONE
         }
         val addPill = secondaryPill("add", R.drawable.ic_add, R.string.add_call) {
             if (previewMode) {
@@ -325,6 +344,7 @@ class InCallActivity : SahlActivity() {
             val other = c?.conferenceableCalls?.firstOrNull()
             if (c != null && other != null) c.conference(other) else c?.mergeConference()
         }
+        extraRow.addView(btReconnectPill)
         extraRow.addView(addPill)
         extraRow.addView(swapPill)
         extraRow.addView(mergePill)
@@ -963,6 +983,15 @@ class InCallActivity : SahlActivity() {
             val selected = eps.indexOfFirst { it.identifier == currentId }
             sahlChoiceSheet(currentAudioLabel(), labels, selected) { idx ->
                 val target = eps.getOrNull(idx) ?: return@sahlChoiceSheet
+                val route = when (target.endpointType) {
+                    CallEndpoint.TYPE_BLUETOOTH -> CallAudioRoute.BLUETOOTH
+                    CallEndpoint.TYPE_SPEAKER -> CallAudioRoute.SPEAKER
+                    CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
+                    CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
+                    else -> CallAudioRoute.OTHER
+                }
+                val btId = if (route == CallAudioRoute.BLUETOOTH) target.identifier.toString() else null
+                CallManager.onUserSelectedAudioRoute(route, btId)
                 svc.requestCallEndpointChange(target, svc.mainExecutor) {}
             }
             return
@@ -982,11 +1011,17 @@ class InCallActivity : SahlActivity() {
         if (audio.route == CallAudioState.ROUTE_EARPIECE || audio.route == CallAudioState.ROUTE_WIRED_HEADSET) {
             selected = labels.lastIndex
         }
-        actions.add { svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE) }
+        actions.add {
+            CallManager.onUserSelectedAudioRoute(if (hasWired) CallAudioRoute.WIRED_HEADSET else CallAudioRoute.EARPIECE)
+            svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+        }
 
         labels.add(getString(R.string.speaker))
         if (audio.route == CallAudioState.ROUTE_SPEAKER) selected = labels.lastIndex
-        actions.add { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) }
+        actions.add {
+            CallManager.onUserSelectedAudioRoute(CallAudioRoute.SPEAKER)
+            svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+        }
 
         val btDevices = if (Build.VERSION.SDK_INT >= 28) {
             try { audio.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
@@ -1002,6 +1037,8 @@ class InCallActivity : SahlActivity() {
                     selected = labels.lastIndex
                 }
                 actions.add {
+                    val addr = try { dev.address } catch (_: SecurityException) { null }
+                    CallManager.onUserSelectedAudioRoute(CallAudioRoute.BLUETOOTH, addr)
                     try { svc.requestBluetoothAudio(dev) } catch (_: Exception) {
                         svc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
                     }
@@ -1010,7 +1047,10 @@ class InCallActivity : SahlActivity() {
         } else {
             labels.add(getString(R.string.bluetooth))
             if (audio.route == CallAudioState.ROUTE_BLUETOOTH) selected = labels.lastIndex
-            actions.add { svc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH) }
+            actions.add {
+                CallManager.onUserSelectedAudioRoute(CallAudioRoute.BLUETOOTH)
+                svc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
+            }
         }
 
         sahlChoiceSheet(currentAudioLabel(), labels, selected) { idx ->
@@ -1208,6 +1248,7 @@ class InCallActivity : SahlActivity() {
         }
         prayerTv.visibility = View.GONE
         heldTv.visibility = View.GONE
+        btRecoveryTv.visibility = View.GONE
 
         setTileState("mute", previewMuted)
         setTileState(
@@ -1221,6 +1262,7 @@ class InCallActivity : SahlActivity() {
         setTileState("note", noteOpen || notePreviewTv.visibility == View.VISIBLE)
         setTileState("replies", false)
 
+        secondaryPills["bt_reconnect"]?.visibility = if (!previewRinging && previewAudioRoute != 2) View.VISIBLE else View.GONE
         secondaryPills["swap"]?.visibility = View.GONE
         secondaryPills["merge"]?.visibility = View.GONE
 
@@ -1282,6 +1324,7 @@ class InCallActivity : SahlActivity() {
             val busy = CallManager.lastDisconnectCause == android.telecom.DisconnectCause.BUSY
             statusTv.text = getString(if (busy) R.string.busy else R.string.ended)
             ringBox.visibility = View.GONE
+            btRecoveryTv.visibility = View.GONE
             prox?.release()
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             main.removeCallbacks(finishTask)
@@ -1335,6 +1378,7 @@ class InCallActivity : SahlActivity() {
             else -> View.VISIBLE
         }
         prayerTv.visibility = if (ringing && PrayerSilence.silenced === call) View.VISIBLE else View.GONE
+        btRecoveryTv.visibility = if (!ringing && CallManager.btReconnecting) View.VISIBLE else View.GONE
         if (st == Call.STATE_SELECT_PHONE_ACCOUNT && askedSim !== call) {
             askedSim = call
             chooseSim(call)
@@ -1353,9 +1397,11 @@ class InCallActivity : SahlActivity() {
         setTileState("note", noteOpen || notePreviewTv.visibility == View.VISIBLE)
         setTileState("replies", false)
 
-        // Two calls: show who is on hold, enable swap/merge pills
+        // Two calls: show who is on hold, enable swap/merge pills; 1-tap BT reconnect when BT is available
         val others = CallManager.calls.filter { it !== call && it.st() != Call.STATE_DISCONNECTED }
         val two = others.isNotEmpty()
+        secondaryPills["bt_reconnect"]?.visibility =
+            if (!ringing && CallManager.hasBluetooth() && !CallManager.isBluetooth()) View.VISIBLE else View.GONE
         secondaryPills["swap"]?.visibility = if (two) View.VISIBLE else View.GONE
         secondaryPills["merge"]?.visibility = if (two) View.VISIBLE else View.GONE
 

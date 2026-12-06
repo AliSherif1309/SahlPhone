@@ -215,4 +215,7 @@
     <string name="no_calls_sim">No calls on SIM %1$d</string>
     <string name="no_matching_calls">No matching calls</string>
     <string name="show_all">Show All</string>
+    <string name="bt_reconnecting">Reconnecting Bluetooth...</string>
+    <string name="bt_reconnect">Reconnect BT</string>
+    <string name="bt_auto_reconnect_setting">Auto-reconnect Bluetooth in calls</string>
 </resources>

@@ -115,6 +115,11 @@ object CallManager {
     var availableEndpoints: List<CallEndpoint> = emptyList()
     var muted: Boolean = false
     var lastDisconnectCause: Int? = null
+    var btRecoveryState: BtCallRecoveryState = BtCallRecoveryPolicy.onNewCall()
+    var btReconnecting: Boolean = false
+    internal var btRecoveryCall: Call? = null
+    private var pendingBtRecovery: Runnable? = null
+    private var pendingBtVerify: Runnable? = null
 
     @Suppress("DEPRECATION")
     fun isMuted(): Boolean = if (Build.VERSION.SDK_INT >= 34) muted else audio?.isMuted == true
@@ -135,6 +140,34 @@ object CallManager {
     fun hasBluetooth(): Boolean = if (Build.VERSION.SDK_INT >= 34) availableEndpoints.any { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
         else audio != null && (audio!!.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0
 
+    fun cancelBtRecovery(clearBanner: Boolean = true) {
+        pendingBtRecovery?.let { main.removeCallbacks(it) }
+        pendingBtRecovery = null
+        pendingBtVerify?.let { main.removeCallbacks(it) }
+        pendingBtVerify = null
+        if (clearBanner) btReconnecting = false
+    }
+
+    fun resetBtRecoveryForNewCall(call: Call?) {
+        cancelBtRecovery()
+        btRecoveryCall = call
+        btRecoveryState = BtCallRecoveryPolicy.onNewCall()
+    }
+
+    fun onUserSelectedAudioRoute(route: CallAudioRoute, bluetoothDeviceId: String? = null) {
+        cancelBtRecovery()
+        btRecoveryState = BtCallRecoveryPolicy.onManualRouteSelected(btRecoveryState, route, bluetoothDeviceId)
+        changed()
+    }
+
+    fun reconnectBluetoothNow() {
+        val svc = service ?: return
+        if (!hasBluetooth()) return
+        val targetId = btRecoveryState.lastBluetoothDeviceId
+        onUserSelectedAudioRoute(CallAudioRoute.BLUETOOTH, targetId)
+        requestBluetoothAudioRoute(svc, targetId)
+    }
+
     @Suppress("DEPRECATION")
     fun toggleSpeaker() {
         val svc = service ?: return
@@ -142,10 +175,21 @@ object CallManager {
             val targetType = if (isSpeaker()) CallEndpoint.TYPE_WIRED_HEADSET else CallEndpoint.TYPE_SPEAKER
             val target = availableEndpoints.firstOrNull { it.endpointType == targetType }
                 ?: if (isSpeaker()) availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_EARPIECE } else null
-            if (target != null) svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+            if (target != null) {
+                val route = when (target.endpointType) {
+                    CallEndpoint.TYPE_SPEAKER -> CallAudioRoute.SPEAKER
+                    CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
+                    CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
+                    else -> CallAudioRoute.OTHER
+                }
+                onUserSelectedAudioRoute(route)
+                svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+            }
         } else {
             val route = audio?.route ?: CallAudioState.ROUTE_EARPIECE
-            svc.setAudioRoute(if (route == CallAudioState.ROUTE_SPEAKER) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_SPEAKER)
+            val toSpeaker = route != CallAudioState.ROUTE_SPEAKER
+            onUserSelectedAudioRoute(if (toSpeaker) CallAudioRoute.SPEAKER else CallAudioRoute.EARPIECE)
+            svc.setAudioRoute(if (toSpeaker) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
         }
     }
 
@@ -158,12 +202,167 @@ object CallManager {
             } else {
                 availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
             }
-            if (target != null) svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+            if (target != null) {
+                val route = when (target.endpointType) {
+                    CallEndpoint.TYPE_BLUETOOTH -> CallAudioRoute.BLUETOOTH
+                    CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
+                    CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
+                    else -> CallAudioRoute.OTHER
+                }
+                val btId = if (route == CallAudioRoute.BLUETOOTH) target.identifier.toString() else null
+                onUserSelectedAudioRoute(route, btId)
+                svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+            }
         } else {
             val route = audio?.route ?: 0
-            svc.setAudioRoute(if (route == CallAudioState.ROUTE_BLUETOOTH) CallAudioState.ROUTE_WIRED_OR_EARPIECE else CallAudioState.ROUTE_BLUETOOTH)
+            val toBt = route != CallAudioState.ROUTE_BLUETOOTH
+            onUserSelectedAudioRoute(if (toBt) CallAudioRoute.BLUETOOTH else CallAudioRoute.EARPIECE)
+            if (toBt) {
+                requestBluetoothAudioRoute(svc, btRecoveryState.lastBluetoothDeviceId)
+            } else {
+                svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+            }
         }
     }
+
+    @Suppress("DEPRECATION")
+    internal fun evaluateBtRecovery(svc: SahlInCallService) {
+        val call = primary()
+        if (call == null) {
+            resetBtRecoveryForNewCall(null)
+            return
+        }
+        val st = call.st()
+        val callActiveOrDialing = st == Call.STATE_ACTIVE || st == Call.STATE_DIALING || st == Call.STATE_CONNECTING
+
+        val currentRoute: CallAudioRoute
+        val activeBtId: String?
+        if (Build.VERSION.SDK_INT >= 34) {
+            currentRoute = when (endpoint?.endpointType) {
+                CallEndpoint.TYPE_BLUETOOTH -> CallAudioRoute.BLUETOOTH
+                CallEndpoint.TYPE_SPEAKER -> CallAudioRoute.SPEAKER
+                CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
+                CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
+                else -> CallAudioRoute.OTHER
+            }
+            activeBtId = if (endpoint?.endpointType == CallEndpoint.TYPE_BLUETOOTH) {
+                endpoint?.identifier?.toString()
+            } else null
+        } else {
+            val a = audio
+            currentRoute = when (a?.route) {
+                CallAudioState.ROUTE_BLUETOOTH -> CallAudioRoute.BLUETOOTH
+                CallAudioState.ROUTE_SPEAKER -> CallAudioRoute.SPEAKER
+                CallAudioState.ROUTE_EARPIECE -> CallAudioRoute.EARPIECE
+                CallAudioState.ROUTE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
+                else -> CallAudioRoute.OTHER
+            }
+            activeBtId = if (a?.route == CallAudioState.ROUTE_BLUETOOTH && Build.VERSION.SDK_INT >= 28) {
+                try { a.activeBluetoothDevice?.address } catch (_: SecurityException) { null }
+            } else null
+        }
+
+        val enabled = Sahl.prefs(svc).getBoolean(BtCallRecoveryPolicy.PREF_KEY, true)
+        val decision = BtCallRecoveryPolicy.onRouteChanged(
+            state = btRecoveryState,
+            route = currentRoute,
+            activeBluetoothDeviceId = activeBtId,
+            bluetoothAvailable = hasBluetooth(),
+            callActiveOrDialing = callActiveOrDialing,
+            enabled = enabled,
+            nowMs = System.currentTimeMillis()
+        )
+        btRecoveryState = decision.state
+
+        if (currentRoute == CallAudioRoute.BLUETOOTH || !enabled || !callActiveOrDialing ||
+            btRecoveryState.userManualRouteOverride || !hasBluetooth()
+        ) {
+            cancelBtRecovery()
+            return
+        }
+
+        when (val action = decision.action) {
+            is BtRecoveryAction.ScheduleRetry -> {
+                cancelBtRecovery(clearBanner = false)
+                btReconnecting = true
+                val task = Runnable {
+                    pendingBtRecovery = null
+                    if (service !== svc || primary() == null || btRecoveryState.userManualRouteOverride ||
+                        isBluetooth() || !hasBluetooth()
+                    ) {
+                        cancelBtRecovery()
+                        changed()
+                        return@Runnable
+                    }
+                    requestBluetoothAudioRoute(svc, action.targetDeviceId)
+                    val verify = Runnable {
+                        pendingBtVerify = null
+                        if (service === svc && !isBluetooth()) {
+                            evaluateBtRecovery(svc)
+                            if (pendingBtRecovery == null) btReconnecting = false
+                            changed()
+                        }
+                    }
+                    pendingBtVerify = verify
+                    main.postDelayed(verify, 450L)
+                }
+                pendingBtRecovery = task
+                main.postDelayed(task, action.delayMs)
+            }
+            BtRecoveryAction.None -> {
+                if (pendingBtRecovery == null && pendingBtVerify == null) {
+                    btReconnecting = false
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestBluetoothAudioRoute(svc: SahlInCallService, targetDeviceId: String?) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val btEndpoint = availableEndpoints.firstOrNull {
+                it.endpointType == CallEndpoint.TYPE_BLUETOOTH &&
+                    targetDeviceId != null &&
+                    it.identifier.toString() == targetDeviceId
+            } ?: availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+            if (btEndpoint != null) {
+                svc.requestCallEndpointChange(
+                    btEndpoint,
+                    svc.mainExecutor,
+                    object : android.os.OutcomeReceiver<Void, android.telecom.CallEndpointException> {
+                        override fun onResult(result: Void?) {
+                            // Confirmed via onCallEndpointChanged.
+                        }
+                        override fun onError(error: android.telecom.CallEndpointException) {
+                            main.post {
+                                if (service === svc) {
+                                    evaluateBtRecovery(svc)
+                                    changed()
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+            return
+        }
+        val a = audio
+        if (Build.VERSION.SDK_INT >= 28 && a != null) {
+            val devices = try { a.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
+            val dev = devices.firstOrNull { targetDeviceId != null && it.address == targetDeviceId }
+                ?: devices.firstOrNull()
+            if (dev != null) {
+                try {
+                    svc.requestBluetoothAudio(dev)
+                    return
+                } catch (_: Exception) { }
+            }
+        }
+        try {
+            svc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
+        } catch (_: Exception) { }
+    }
+
     private val main = Handler(Looper.getMainLooper())
 
     fun changed() = main.post { listeners.toList().forEach { it() }; service?.let { Notifs.update(it) } }
@@ -188,6 +387,11 @@ object CallManager {
             if (state == Call.STATE_DISCONNECTED && prev == Call.STATE_ACTIVE) pulse(service, 30L)
             service?.let { Lookup.remember(it, call.number(), call.displayName()) }
             if (state == Call.STATE_DISCONNECTED) lastDisconnectCause = call.details?.disconnectCause?.code
+            if (state == Call.STATE_DISCONNECTED || state == Call.STATE_DISCONNECTING) {
+                if (primary() == null) resetBtRecoveryForNewCall(null)
+            } else if (state == Call.STATE_ACTIVE || state == Call.STATE_DIALING) {
+                service?.let { evaluateBtRecovery(it) }
+            }
             if (calls.none { it.st() == Call.STATE_RINGING }) FlipSilence.stop()
             changed()
         }
@@ -217,8 +421,12 @@ class SahlInCallService : InCallService() {
         if (call.st() == Call.STATE_DISCONNECTED || call.st() == Call.STATE_DISCONNECTING) return
         CallManager.lastDisconnectCause = null
         Lookup.remember(this, call.number(), call.displayName())
+        val wasEmpty = CallManager.calls.none { it.st() != Call.STATE_DISCONNECTED && it.st() != Call.STATE_DISCONNECTING }
         CallManager.service = this
         CallManager.calls.add(call)
+        if (wasEmpty || CallManager.btRecoveryCall == null) {
+            CallManager.resetBtRecoveryForNewCall(call)
+        }
         call.registerCallback(CallManager.callback)
         if (call.st() == Call.STATE_RINGING) {
             CallManager.rang.add(call)
@@ -230,6 +438,7 @@ class SahlInCallService : InCallService() {
                 CallerAnnouncer.announce(this, who)
             }
         }
+        CallManager.evaluateBtRecovery(this)
         Notifs.update(this)
         // Always bring up the Sahl call screen — Android lets the default phone app do this,
         // so incoming calls appear on their own (screen off or on), not only as a notification.
@@ -279,6 +488,9 @@ class SahlInCallService : InCallService() {
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ MissedWidget.refresh(this) }, 1500)
         call.unregisterCallback(CallManager.callback)
         CallManager.calls.remove(call)
+        if (CallManager.primary() == null) {
+            CallManager.resetBtRecoveryForNewCall(null)
+        }
         Notifs.update(this)
         CallManager.changed()
     }
@@ -287,16 +499,21 @@ class SahlInCallService : InCallService() {
     @Deprecated("Deprecated in API 34")
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         CallManager.audio = audioState
+        if (Build.VERSION.SDK_INT < 34) {
+            CallManager.evaluateBtRecovery(this)
+        }
         CallManager.changed()
     }
 
     override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
         CallManager.endpoint = callEndpoint
+        CallManager.evaluateBtRecovery(this)
         CallManager.changed()
     }
 
     override fun onAvailableCallEndpointsChanged(availableEndpoints: List<CallEndpoint>) {
         CallManager.availableEndpoints = availableEndpoints
+        CallManager.evaluateBtRecovery(this)
         CallManager.changed()
     }
 
@@ -317,6 +534,7 @@ class SahlInCallService : InCallService() {
 
     private fun cleanup() {
         if (CallManager.service === this) {
+            CallManager.resetBtRecoveryForNewCall(null)
             CallManager.service = null
             CallManager.audio = null
             CallManager.endpoint = null
