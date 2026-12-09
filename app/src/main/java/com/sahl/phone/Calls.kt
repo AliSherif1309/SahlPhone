@@ -99,7 +99,7 @@ fun Call.number(): String = details?.handle?.schemeSpecificPart ?: ""
 
 fun Call.displayName(): String? =
     details?.callerDisplayName?.takeIf { it.isNotBlank() }
-        ?: details?.contactDisplayName?.takeIf { it.isNotBlank() }
+        ?: if (Build.VERSION.SDK_INT >= 30) details?.contactDisplayName?.takeIf { it.isNotBlank() } else null
 
 @Suppress("DEPRECATION")
 fun Call.st(): Int = if (Build.VERSION.SDK_INT >= 31) details.state else state
@@ -481,7 +481,7 @@ class SahlInCallService : InCallService() {
                 }
             }
             else if (call in CallManager.rang) PrayerMissed.onMissed(this, call.number())
-            else if (call.details.callDirection == Call.Details.DIRECTION_OUTGOING) Followup.onUnanswered(this, call)
+            else if (Build.VERSION.SDK_INT >= 29 && call.details.callDirection == Call.Details.DIRECTION_OUTGOING) Followup.onUnanswered(this, call)
         } catch (e: Exception) { }
         CallManager.rang.remove(call)
         if (CallManager.calls.none { it !== call && it.st() == Call.STATE_RINGING }) FlipSilence.stop()

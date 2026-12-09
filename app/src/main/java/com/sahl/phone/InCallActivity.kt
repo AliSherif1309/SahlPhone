@@ -946,13 +946,19 @@ class InCallActivity : SahlActivity() {
             CallAudioState.ROUTE_SPEAKER -> getString(R.string.speaker)
             CallAudioState.ROUTE_BLUETOOTH -> {
                 val btName = if (Build.VERSION.SDK_INT >= 28) {
-                    try { a.activeBluetoothDevice?.name?.takeIf { it.isNotBlank() } } catch (_: SecurityException) { null }
+                    try { bluetoothDeviceName(a.activeBluetoothDevice) } catch (_: SecurityException) { null }
                 } else null
                 btName ?: getString(R.string.bluetooth)
             }
             CallAudioState.ROUTE_WIRED_HEADSET -> headsetLabel()
             else -> earpieceLabel()
         }
+    }
+
+    private fun bluetoothDeviceName(device: android.bluetooth.BluetoothDevice?): String? {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        return try { device?.name?.takeIf { it.isNotBlank() } } catch (_: SecurityException) { null }
     }
 
     private fun currentAudioIcon(): Int = if (CallManager.isBluetooth()) R.drawable.ic_bluetooth else R.drawable.ic_volume
@@ -1030,7 +1036,7 @@ class InCallActivity : SahlActivity() {
         if (btDevices.isNotEmpty() && Build.VERSION.SDK_INT >= 28) {
             val activeDev = try { audio.activeBluetoothDevice } catch (_: SecurityException) { null }
             for (dev in btDevices) {
-                val devName = try { dev.name?.takeIf { it.isNotBlank() } } catch (_: SecurityException) { null }
+                val devName = bluetoothDeviceName(dev)
                     ?: getString(R.string.bluetooth)
                 labels.add(devName)
                 if (audio.route == CallAudioState.ROUTE_BLUETOOTH && activeDev?.address == dev.address) {
