@@ -29,7 +29,12 @@ jobs:
       - name: Unit tests
         run: gradle testDebugUnitTest --no-daemon
       - name: Lint
-        run: gradle lintDebug --no-daemon
+        run: |
+          gradle lintDebug --no-daemon || {
+            report=app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+            if [ -f "$report" ]; then cat "$report"; fi
+            exit 1
+          }
       - name: Debug APK
         run: gradle assembleDebug --no-daemon
   build:
