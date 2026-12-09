@@ -376,7 +376,7 @@ class MainActivity : SahlActivity() {
                     val simBadge = try {
                         val tm = getSystemService(TelecomManager::class.java)
                         SimMemory.badge(this, typed, tm.callCapablePhoneAccounts)
-                    } catch (e: Exception) { null }
+                    } catch (_: SecurityException) { null } catch (e: Exception) { null }
                     hint.text = listOfNotNull(exact.name, simBadge).joinToString("  ·  ")
                     hint.setTextColor(col(R.color.sub))
                     hint.setOnClickListener(null); hint.isClickable = false

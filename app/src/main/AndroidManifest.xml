@@ -8,8 +8,11 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.sahl.permission.UNION" />
 
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.WRITE_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
@@ -20,6 +23,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
+        <intent><action android:name="com.sahl.action.UNION_APP" /></intent>
+        <package android:name="com.sahl.phone" />
+        <package android:name="com.sahl.tasks" />
+        <package android:name="com.sahl.voice" />
+        <package android:name="com.sahl.qibla" />
         <package android:name="com.sahl.home" />
         <package android:name="com.aly.sahlpdf" />
         <package android:name="com.sahl.pdf" />
@@ -58,6 +66,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.sahl.action.UNION_APP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="com.sahl.union.short_label" android:resource="@string/union_short_label" />
+            <meta-data android:name="com.sahl.union.order" android:value="10" />
             <!-- Required to be the default phone app -->
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
