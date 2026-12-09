@@ -57,7 +57,7 @@
     <string name="version">Version %1$s</string>
     <string name="calls_channel">Calls</string>
     <string name="ongoing">Ongoing call</string>
-    <string name="union">Sahl apps</string>
+    <string name="union">Sahl Union</string>
     <string name="union_desc">Caller names come from Sahl Contacts when it is installed.</string>
     <string name="default_phone">Default phone app</string>
     <string name="is_default">Sahl Phone is your phone app ✓</string>
@@ -218,4 +218,9 @@
     <string name="bt_reconnecting">Reconnecting Bluetooth...</string>
     <string name="bt_reconnect">Reconnect BT</string>
     <string name="bt_auto_reconnect_setting">Auto-reconnect Bluetooth in calls</string>
+    <string name="union_short_label">Phone</string>
+    <string name="union_installed_empty">No other Sahl apps installed</string>
+    <string name="union_install_apps">Explore more Sahl apps</string>
+    <string name="union_downloading">Downloading Sahl %1$s...</string>
+    <string name="union_open_failed">Unable to open app</string>
 </resources>

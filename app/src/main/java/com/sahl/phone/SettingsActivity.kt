@@ -14,6 +14,7 @@ class SettingsActivity : SahlActivity() {
     private var healthSheet: PhoneHealthCheck.SheetHandle? = null
     private var healthBadgeTv: TextView? = null
     private var isAr: Boolean = false
+    private var unionContainer: FrameLayout? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -285,13 +286,17 @@ class SettingsActivity : SahlActivity() {
         data.addView(text(getString(R.string.union_desc), 13.5f, col(R.color.sub)).apply {
             setPadding(px(4), 0, px(4), px(4))
         })
-        data.addView(SahlUnionApps.strip(this))
+        unionContainer = FrameLayout(this).also { data.addView(it) }
     }
 
     override fun onResume() {
         super.onResume()
         refreshHealthSummary()
         healthSheet?.refresh()
+        unionContainer?.apply {
+            removeAllViews()
+            addView(SahlUnionApps.strip(this@SettingsActivity))
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

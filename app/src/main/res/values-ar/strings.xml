@@ -57,7 +57,7 @@
     <string name="version">الإصدار %1$s</string>
     <string name="calls_channel">المكالمات</string>
     <string name="ongoing">مكالمة جارية</string>
-    <string name="union">تطبيقات سهل</string>
+    <string name="union">اتحاد سهل</string>
     <string name="union_desc">تأتي أسماء المتصلين من سهل لجهات الاتصال عند تثبيته.</string>
     <string name="default_phone">تطبيق الهاتف الافتراضي</string>
     <string name="is_default">سهل للهاتف هو تطبيق الاتصال ✓</string>
@@ -218,4 +218,9 @@
     <string name="bt_reconnecting">جاري إعادة ربط البلوتوث...</string>
     <string name="bt_reconnect">ربط البلوتوث</string>
     <string name="bt_auto_reconnect_setting">إعادة ربط البلوتوث تلقائياً في المكالمات</string>
+    <string name="union_short_label">الهاتف</string>
+    <string name="union_installed_empty">لا توجد تطبيقات سهل أخرى مثبتة</string>
+    <string name="union_install_apps">اكتشف المزيد من تطبيقات سهل</string>
+    <string name="union_downloading">جاري تحميل %1$s...</string>
+    <string name="union_open_failed">تعذر فتح التطبيق</string>
 </resources>
