@@ -469,13 +469,25 @@ class SahlInCallService : InCallService() {
                         val nm = getSystemService(NotificationManager::class.java)
                         if (nm != null) {
                             nm.createNotificationChannel(NotificationChannel("post_call", c.getString(R.string.post_call_setting), NotificationManager.IMPORTANCE_HIGH))
-                            val who = Lookup.caller(this, call.number()).name ?: call.number()
+                            val num = call.number()
+                            val who = Lookup.caller(this, num).name ?: num
                             val pi = PendingIntent.getActivity(this, 902, postIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                             val durStr = if (dur >= 3600) "%d:%02d:%02d".format(dur / 3600, dur / 60 % 60, dur % 60) else "%d:%02d".format(dur / 60, dur % 60)
-                            nm.notify(902, SahlNotif.apply(this, Notification.Builder(this, "post_call"))
+                            val subtitle = c.getString(R.string.call_ended_dur, durStr)
+                            val b = SahlNotif.apply(this, Notification.Builder(this, "post_call"))
                                 .setContentTitle(who)
-                                .setContentText(c.getString(R.string.call_ended_dur, durStr))
-                                .setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(5 * 60_000L).build())
+                                .setContentText(subtitle)
+                                .setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(5 * 60_000L)
+                            SahlNotifCard.apply(
+                                ctx = this,
+                                builder = b,
+                                tone = SahlNotifCard.Tone.POST_CALL,
+                                badge = c.getString(R.string.ended),
+                                headline = who,
+                                subtitle = subtitle,
+                                meta = num.takeIf { it != who },
+                            )
+                            nm.notify(902, b.build())
                         }
                     }
                 }

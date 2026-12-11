@@ -42,12 +42,24 @@ class ReminderReceiver : BroadcastReceiver() {
         val call = PendingIntent.getActivity(ctx, number.hashCode(),
             Intent(ctx, CallActivity::class.java).putExtra("number", number).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        nm.notify(20_000 + (number.hashCode() and 0xffff), SahlNotif.apply(ctx, Notification.Builder(ctx, "reminders_chime"))
-            .setContentTitle(c.getString(R.string.call_back_title, name ?: number))
-            .setContentText(c.getString(R.string.call_back_text))
+        val who = name?.takeIf { it.isNotBlank() } ?: number
+        val title = c.getString(R.string.call_back_title, who)
+        val subtitle = c.getString(R.string.call_back_text)
+        val b = SahlNotif.apply(ctx, Notification.Builder(ctx, "reminders_chime"))
+            .setContentTitle(title)
+            .setContentText(subtitle)
             .setContentIntent(call).setAutoCancel(true)
             .addAction(Notification.Action.Builder(null, c.getString(R.string.call), call).build())
-            .build())
+        SahlNotifCard.apply(
+            ctx = ctx,
+            builder = b,
+            tone = SahlNotifCard.Tone.REMINDER,
+            badge = c.getString(R.string.call_back),
+            headline = who,
+            subtitle = subtitle,
+            meta = number.takeIf { it != who },
+        )
+        nm.notify(20_000 + (number.hashCode() and 0xffff), b.build())
     }
 }
 
