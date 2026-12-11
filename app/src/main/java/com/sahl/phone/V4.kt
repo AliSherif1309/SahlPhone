@@ -106,9 +106,11 @@ class PrayerMissedReceiver : BroadcastReceiver() {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(Sahl.chimeChannel(ctx, "reminders_chime", c.getString(R.string.reminders)))
         val names = numbers.values.map { Lookup.caller(ctx, it).name ?: it }
+        val title = c.getString(R.string.prayer_missed_title, list.length(), prayer)
+        val subtitle = names.joinToString(", ")
         val b = SahlNotif.apply(ctx, Notification.Builder(ctx, "reminders_chime"))
-            .setContentTitle(c.getString(R.string.prayer_missed_title, list.length(), prayer))
-            .setContentText(names.joinToString(", "))
+            .setContentTitle(title)
+            .setContentText(subtitle)
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(ctx, 802, Intent(ctx, MainActivity::class.java).putExtra("tab", 1)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -117,6 +119,14 @@ class PrayerMissedReceiver : BroadcastReceiver() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             b.addAction(Notification.Action.Builder(null, c.getString(R.string.call_back_x, names[i].substringBefore(' ')), call).build())
         }
+        SahlNotifCard.apply(
+            ctx = ctx,
+            builder = b,
+            tone = SahlNotifCard.Tone.REMINDER,
+            badge = c.getString(R.string.call_back),
+            headline = title,
+            subtitle = subtitle,
+        )
         nm.notify(803, b.build())
     }
 }
