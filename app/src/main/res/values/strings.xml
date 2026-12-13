@@ -223,4 +223,9 @@
     <string name="union_install_apps">Explore more Sahl apps</string>
     <string name="union_downloading">Downloading Sahl %1$s...</string>
     <string name="union_open_failed">Unable to open app</string>
+    <string name="missed_badge_time">Missed Call · %1$s</string>
+    <string name="missed_badge_n_time">%1$d Missed Calls · %2$s</string>
+    <string name="tap_to_call_back">Tap to call back</string>
+    <string name="badge_no_answer">No Answer</string>
+    <string name="badge_busy">Busy</string>
 </resources>
