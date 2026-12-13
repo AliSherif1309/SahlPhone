@@ -5,6 +5,8 @@ import android.content.Context
 
 internal object SahlNotif {
     const val EMERALD = 0xFF0B5D4B.toInt()
+    const val AMBER = 0xFFF5C84C.toInt()
+    const val URGENT = 0xFFD94B4B.toInt()
 
     fun apply(@Suppress("UNUSED_PARAMETER") ctx: Context, b: Notification.Builder): Notification.Builder =
         b.setSmallIcon(R.drawable.ic_sahl_notif)

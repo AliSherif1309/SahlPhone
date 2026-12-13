@@ -30,19 +30,33 @@ object Followup {
         val c = Sahl.wrap(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(Sahl.chimeChannel(ctx, CH, c.getString(R.string.followups), NotificationManager.IMPORTANCE_DEFAULT))
-        val who = Lookup.caller(ctx, number).name ?: number
+        val who = Lookup.caller(ctx, number).name?.takeIf { it.isNotBlank() } ?: number
         val id = 30_000 + (number.hashCode() and 0xffff)
-        val title = c.getString(if (cause == DisconnectCause.BUSY) R.string.was_busy else R.string.no_answer, who)
-        nm.notify(id, SahlNotif.apply(ctx, Notification.Builder(ctx, CH))
-            .setContentTitle(title).setContentText(c.getString(R.string.try_again_q))
-            .setAutoCancel(true).setTimeoutAfter(60 * 60_000L)
-            .addAction(Notification.Action.Builder(null, c.getString(R.string.in_minutes, 10),
-                pi(ctx, id + 1, Intent(ctx, FollowupReceiver::class.java).setAction("later").putExtra("number", number).putExtra("min", 10).putExtra("id", id), false)).build())
-            .addAction(Notification.Action.Builder(null, c.getString(R.string.in_minutes, 30),
-                pi(ctx, id + 2, Intent(ctx, FollowupReceiver::class.java).setAction("later").putExtra("number", number).putExtra("min", 30).putExtra("id", id), false)).build())
-            .addAction(Notification.Action.Builder(null, c.getString(R.string.call_again),
-                pi(ctx, id + 3, Intent(ctx, CallActivity::class.java).putExtra("number", number), true)).build())
-            .build())
+        val badge = c.getString(if (cause == DisconnectCause.BUSY) R.string.badge_busy else R.string.badge_no_answer)
+        val subtitle = c.getString(R.string.try_again_q)
+        fun buildNotif(decorated: Boolean): Notification {
+            val b = Notification.Builder(ctx, CH)
+            if (decorated) {
+                SahlNotifCard.applyNoAnswer(ctx, b, badge, who, subtitle)
+            } else {
+                SahlNotif.apply(ctx, b)
+                    .setColor(SahlNotif.AMBER)
+                    .setContentTitle(who)
+                    .setContentText("$badge · $subtitle")
+            }
+            return b.setAutoCancel(true).setTimeoutAfter(60 * 60_000L)
+                .addAction(Notification.Action.Builder(null, c.getString(R.string.in_minutes, 10),
+                    pi(ctx, id + 1, Intent(ctx, FollowupReceiver::class.java).setAction("later").putExtra("number", number).putExtra("min", 10).putExtra("id", id), false)).build())
+                .addAction(Notification.Action.Builder(null, c.getString(R.string.in_minutes, 30),
+                    pi(ctx, id + 2, Intent(ctx, FollowupReceiver::class.java).setAction("later").putExtra("number", number).putExtra("min", 30).putExtra("id", id), false)).build())
+                .addAction(Notification.Action.Builder(null, c.getString(R.string.call_again),
+                    pi(ctx, id + 3, Intent(ctx, CallActivity::class.java).putExtra("number", number), true)).build())
+                .build()
+        }
+        val posted = runCatching { nm.notify(id, buildNotif(true)) }
+        if (posted.isFailure) {
+            runCatching { nm.notify(id, buildNotif(false)) }
+        }
     }
 }
 
@@ -51,31 +65,64 @@ object Missed {
     private const val CH = "missed_chime"
     private const val ID = 40_000
 
+    internal fun formatHero(callerName: String?, number: String, privateLabel: String): String {
+        val cleanName = callerName?.trim().orEmpty()
+        if (cleanName.isNotEmpty()) return cleanName
+        val cleanNum = number.trim()
+        return cleanNum.ifEmpty { privateLabel }
+    }
+
+    internal fun formatSubtitle(callerName: String?, number: String, tapToCallBack: String): String {
+        val cleanName = callerName?.trim().orEmpty()
+        val cleanNum = number.trim()
+        return if (cleanName.isNotEmpty() && cleanNum.isNotEmpty()) cleanNum else tapToCallBack
+    }
+
     fun show(ctx: Context, count: Int, number: String?) {
         val c = Sahl.wrap(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         if (count <= 0) { nm.cancel(ID); return }
         nm.createNotificationChannel(Sahl.chimeChannel(ctx, CH, c.getString(R.string.missed_calls)))
         val n = number ?: ""
-        val who = if (n.isNotBlank()) Lookup.caller(ctx, n).name ?: n else c.getString(R.string.private_number)
+        val caller = if (n.isNotBlank()) Lookup.caller(ctx, n) else Caller(null, null, false)
+        val hero = formatHero(caller.name, n, c.getString(R.string.private_number))
+        val subtitle = formatSubtitle(caller.name, n, c.getString(R.string.tap_to_call_back))
+        val timeText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date())
+        val badge = if (count > 1) {
+            c.getString(R.string.missed_badge_n_time, count, timeText)
+        } else {
+            c.getString(R.string.missed_badge_time, timeText)
+        }
         val open = PendingIntent.getActivity(ctx, ID, Intent(ctx, MainActivity::class.java).putExtra("tab", 1)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val b = SahlNotif.apply(ctx, Notification.Builder(ctx, CH))
-            .setContentTitle(if (count > 1) c.getString(R.string.missed_n, count) else c.getString(R.string.missed_from, who))
-            .setContentText(if (count > 1) c.getString(R.string.last_from, who) else c.getString(R.string.tap_to_see))
-            .setContentIntent(open).setAutoCancel(true).setCategory(Notification.CATEGORY_MISSED_CALL)
-        if (n.isNotBlank()) {
-            b.addAction(Notification.Action.Builder(null, c.getString(R.string.call_back),
-                PendingIntent.getActivity(ctx, ID + 1, Intent(ctx, CallActivity::class.java).putExtra("number", n).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
-            b.addAction(Notification.Action.Builder(null, c.getString(R.string.message),
-                PendingIntent.getActivity(ctx, ID + 2, Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(n))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
-            b.addAction(Notification.Action.Builder(null, c.getString(R.string.remind_1h),
-                PendingIntent.getBroadcast(ctx, ID + 3, Intent(ctx, FollowupReceiver::class.java).setAction("later").putExtra("number", n).putExtra("min", 60).putExtra("id", ID),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+        fun buildNotif(decorated: Boolean): Notification {
+            val b = Notification.Builder(ctx, CH)
+            if (decorated) {
+                SahlNotifCard.applyMissedCall(ctx, b, badge, hero, subtitle)
+            } else {
+                SahlNotif.apply(ctx, b)
+                    .setColor(SahlNotif.URGENT)
+                    .setContentTitle(hero)
+                    .setContentText("$badge · $subtitle")
+            }
+            b.setContentIntent(open).setAutoCancel(true).setCategory(Notification.CATEGORY_MISSED_CALL)
+            if (n.isNotBlank()) {
+                b.addAction(Notification.Action.Builder(null, c.getString(R.string.call_back),
+                    PendingIntent.getActivity(ctx, ID + 1, Intent(ctx, CallActivity::class.java).putExtra("number", n).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+                b.addAction(Notification.Action.Builder(null, c.getString(R.string.message),
+                    PendingIntent.getActivity(ctx, ID + 2, Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(n))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+                b.addAction(Notification.Action.Builder(null, c.getString(R.string.remind_1h),
+                    PendingIntent.getBroadcast(ctx, ID + 3, Intent(ctx, FollowupReceiver::class.java).setAction("later").putExtra("number", n).putExtra("min", 60).putExtra("id", ID),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+            }
+            return b.build()
         }
-        nm.notify(ID, b.build())
+        val posted = runCatching { nm.notify(ID, buildNotif(true)) }
+        if (posted.isFailure) {
+            runCatching { nm.notify(ID, buildNotif(false)) }
+        }
     }
 
     @android.annotation.SuppressLint("MissingPermission")

@@ -45,6 +45,67 @@ internal object SahlNotifCard {
             .setCustomBigContentView(expanded)
     }
 
+    fun applyMissedCall(
+        ctx: Context,
+        builder: Notification.Builder,
+        badge: String,
+        heroName: String,
+        subtitle: String,
+    ): Notification.Builder {
+        builder.setSmallIcon(R.drawable.ic_sahl_notif)
+            .setColor(SahlNotif.URGENT)
+            .setContentTitle(heroName)
+            .setContentText("$badge · $subtitle")
+        runCatching {
+            val compact = buildPriorityViews(ctx, R.layout.notif_missed_compact, badge, heroName, subtitle)
+            val expanded = buildPriorityViews(ctx, R.layout.notif_missed_expanded, badge, heroName, subtitle)
+            builder.setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(compact)
+                .setCustomBigContentView(expanded)
+        }
+        return builder
+    }
+
+    fun applyNoAnswer(
+        ctx: Context,
+        builder: Notification.Builder,
+        badge: String,
+        heroName: String,
+        subtitle: String,
+    ): Notification.Builder {
+        builder.setSmallIcon(R.drawable.ic_sahl_notif)
+            .setColor(SahlNotif.AMBER)
+            .setContentTitle(heroName)
+            .setContentText("$badge · $subtitle")
+        runCatching {
+            val compact = buildPriorityViews(ctx, R.layout.notif_no_answer_compact, badge, heroName, subtitle)
+            val expanded = buildPriorityViews(ctx, R.layout.notif_no_answer_expanded, badge, heroName, subtitle)
+            builder.setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(compact)
+                .setCustomBigContentView(expanded)
+        }
+        return builder
+    }
+
+    private fun buildPriorityViews(
+        ctx: Context,
+        layoutRes: Int,
+        badge: String,
+        heroName: String,
+        subtitle: String,
+    ): RemoteViews {
+        val rv = RemoteViews(ctx.packageName, layoutRes)
+        rv.setTextViewText(R.id.notif_badge_text, badge)
+        rv.setTextViewText(R.id.notif_hero_name, heroName)
+        if (subtitle.isNotBlank()) {
+            rv.setViewVisibility(R.id.notif_subtitle, View.VISIBLE)
+            rv.setTextViewText(R.id.notif_subtitle, subtitle)
+        } else {
+            rv.setViewVisibility(R.id.notif_subtitle, View.GONE)
+        }
+        return rv
+    }
+
     private fun buildViews(
         ctx: Context,
         layoutRes: Int,
