@@ -7,9 +7,13 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.telecom.TelecomManager
@@ -22,6 +26,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : SahlActivity() {
     private var tab = 0
@@ -50,6 +56,31 @@ class MainActivity : SahlActivity() {
     private var weekExpanded = false
     private var refreshWeek: (() -> Unit)? = null
     private var refreshStopped: (() -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val recentsIo = Executors.newSingleThreadExecutor()
+    private val contactsIo = Executors.newSingleThreadExecutor()
+    private val recentsGen = AtomicInteger(0)
+    private val topInsertionGuard = TopInsertionTapGuard(350L)
+    private var callLogObserverRegistered = false
+    private val callLogRefreshRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) loadRecentsTwoStage()
+    }
+    private val callLogObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean) {
+            scheduleCallLogRefresh()
+        }
+
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            scheduleCallLogRefresh()
+        }
+    }
+    private val recentsStoreListener: () -> Unit = {
+        mainHandler.post {
+            if (!isFinishing && !isDestroyed) {
+                applyRecentsList(RecentsStore.snapshot())
+            }
+        }
+    }
 
     private val perms = arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE,
         Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG, Manifest.permission.READ_CONTACTS)
@@ -82,6 +113,10 @@ class MainActivity : SahlActivity() {
         window.navigationBarColor = col(R.color.card)
 
         handleIntent(intent)
+        if (RecentsStore.snapshot().isEmpty()) {
+            RecentsStore.seedIfEmpty(readCache())
+        }
+        recents = RecentsStore.snapshot()
         renderTabs(); show()          // keypad appears at once — it needs no data
         // Draw first, then do the background chores
         root.post {
@@ -104,6 +139,10 @@ class MainActivity : SahlActivity() {
 
     override fun onResume() {
         super.onResume()
+        registerCallLogObserver()
+        RecentsStore.listeners.add(recentsStoreListener)
+        val snap = RecentsStore.snapshot()
+        if (snap.isNotEmpty()) recents = snap
         renderTabs(); renderCallBar()
         CallManager.listeners.add(callListener)
         content.post { renderBanner(); load() }
@@ -111,7 +150,44 @@ class MainActivity : SahlActivity() {
         if (tab == 1) markRecentsSeen()
     }
 
-    override fun onPause() { super.onPause(); CallManager.listeners.remove(callListener) }
+    override fun onPause() {
+        super.onPause()
+        mainHandler.removeCallbacks(callLogRefreshRunnable)
+        unregisterCallLogObserver()
+        RecentsStore.listeners.remove(recentsStoreListener)
+        CallManager.listeners.remove(callListener)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        mainHandler.removeCallbacks(callLogRefreshRunnable)
+        unregisterCallLogObserver()
+        RecentsStore.listeners.remove(recentsStoreListener)
+        recentsIo.shutdownNow()
+        contactsIo.shutdownNow()
+    }
+
+    private fun scheduleCallLogRefresh() {
+        mainHandler.removeCallbacks(callLogRefreshRunnable)
+        mainHandler.postDelayed(callLogRefreshRunnable, 100L)
+    }
+
+    private fun registerCallLogObserver() {
+        if (callLogObserverRegistered) return
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, callLogObserver)
+            callLogObserverRegistered = true
+        } catch (_: Exception) { }
+    }
+
+    private fun unregisterCallLogObserver() {
+        if (!callLogObserverRegistered) return
+        try {
+            contentResolver.unregisterContentObserver(callLogObserver)
+        } catch (_: Exception) { }
+        callLogObserverRegistered = false
+    }
 
     private fun renderCallBar() {
         val call = CallManager.primary()
@@ -131,7 +207,7 @@ class MainActivity : SahlActivity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
-        super.onRequestPermissionsResult(code, p, r); renderBanner(); load()
+        super.onRequestPermissionsResult(code, p, r); registerCallLogObserver(); renderBanner(); load()
     }
 
     private fun requestDefault() {
@@ -219,6 +295,8 @@ class MainActivity : SahlActivity() {
                 .put("du", x.duration).put("c", x.count)
             if (!x.accountId.isNullOrEmpty()) obj.put("a", x.accountId)
             if (x.subIds.isNotEmpty()) obj.put("s", org.json.JSONArray(x.subIds))
+            if (x.numberType != 0) obj.put("nt", x.numberType)
+            if (!x.photoUri.isNullOrEmpty()) obj.put("p", x.photoUri)
             a.put(obj)
         }
         Sahl.prefs(this).edit().putString("recents_cache", a.toString()).apply()
@@ -230,8 +308,19 @@ class MainActivity : SahlActivity() {
             val subs = obj.optJSONArray("s")?.let { arr ->
                 (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").ifEmpty { null } }
             } ?: emptyList()
-            Recent(emptyList(), obj.getString("n"), obj.getString("nm").ifEmpty { null }, obj.getInt("t"),
-                obj.getLong("d"), obj.getLong("du"), obj.getInt("c"), obj.optString("a", "").ifEmpty { null }, subs)
+            Recent(
+                ids = emptyList(),
+                number = obj.getString("n"),
+                name = obj.getString("nm").ifEmpty { null },
+                type = obj.getInt("t"),
+                date = obj.getLong("d"),
+                duration = obj.getLong("du"),
+                count = obj.getInt("c"),
+                accountId = obj.optString("a", "").ifEmpty { null },
+                subIds = subs,
+                numberType = obj.optInt("nt", 0),
+                photoUri = obj.optString("p", "").ifEmpty { null }
+            )
         }
     } catch (e: Exception) { emptyList() }
 
@@ -240,15 +329,34 @@ class MainActivity : SahlActivity() {
         for (i in a.indices) {
             val x = a[i]; val y = b[i]
             if (x.number != y.number || x.name != y.name || x.type != y.type ||
-                x.date != y.date || x.duration != y.duration || x.count != y.count) return false
+                x.date != y.date || x.duration != y.duration || x.count != y.count ||
+                x.photoUri != y.photoUri || x.optimistic != y.optimistic) return false
         }
         return true
+    }
+
+    private fun applyRecentsList(r: List<Recent>, forceEnrichRefresh: Boolean = false) {
+        val changed = r != recents
+        val visualChange = !sameRecents(r, recents) || forceEnrichRefresh
+        recents = r
+        if (missedCount(r) != renderedMissed) renderTabs()
+        if (tab == 1 && recentFilter != 7) {
+            if (refreshRecents != null) {
+                if (changed || forceEnrichRefresh) refreshRecents?.invoke(false)
+            } else {
+                show()
+            }
+        }
+        if (visualChange) {
+            WeeklySummary.invalidate()
+            refreshWeek?.invoke()
+        }
     }
 
     private fun load() {
         if (!granted()) { show(); return }
         if (recents.isEmpty()) {
-            val cached = readCache()
+            val cached = RecentsStore.seedIfEmpty(readCache())
             if (cached.isNotEmpty()) {
                 recents = cached
                 renderTabs()
@@ -258,42 +366,62 @@ class MainActivity : SahlActivity() {
                 }
             }
         }
-        Thread {
-            // Recents first (that's what you look at), with every caller name looked up here — not while scrolling
-            val r = try { Data.recents(this) } catch (e: Exception) { emptyList() }
-            val prevSaved = r.map { it.number }.distinct().associateWith { Lookup.caller(this, it).saved }
-            Lookup.clearUnsaved()
-            for (n in prevSaved.keys) if (n.isNotBlank()) Lookup.caller(this, n)
-            for (x in r) if (x.number.isNotBlank() && !x.name.isNullOrBlank() && Lookup.caller(this, x.number).name == null) {
-                Lookup.remember(this, x.number, x.name)
-            }
-            val savedChanged = prevSaved.any { (n, was) -> n.isNotBlank() && was != Lookup.caller(this, n).saved }
+        loadRecentsTwoStage()
+        loadSecondaryData()
+    }
+
+    private fun loadRecentsTwoStage() {
+        if (!granted()) return
+        val gen = recentsGen.incrementAndGet()
+        val app = applicationContext
+        recentsIo.execute {
+            val fast = try {
+                Data.recents(app, limit = RecentsStore.FAST_RAW_LIMIT, rawRowLimit = RecentsStore.FAST_RAW_LIMIT)
+            } catch (_: Exception) { emptyList() }
+            if (recentsGen.get() != gen) return@execute
+            val mergedFast = RecentsStore.reconcileWithCallLog(fast, isFullSnapshot = false)
             runOnUiThread {
-                val changed = r != recents
-                val visualChange = !sameRecents(r, recents) || savedChanged
-                recents = r
-                if (missedCount(r) != renderedMissed) renderTabs()
-                if (tab == 1 && recentFilter != 7) {
-                    if (refreshRecents != null) {
-                        if (changed || savedChanged) refreshRecents?.invoke(savedChanged)
-                    } else {
-                        show()
+                if (!isFinishing && !isDestroyed && recentsGen.get() == gen) {
+                    applyRecentsList(mergedFast)
+                }
+            }
+
+            val full = try {
+                Data.recents(app, limit = RecentsStore.FULL_GROUPED_LIMIT, rawRowLimit = null)
+            } catch (_: Exception) { emptyList() }
+            if (recentsGen.get() != gen) return@execute
+            val mergedFull = RecentsStore.reconcileWithCallLog(full, isFullSnapshot = true)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && recentsGen.get() == gen) {
+                    applyRecentsList(mergedFull)
+                }
+            }
+            saveCache(mergedFull)
+
+            val enriched = try { Lookup.batchEnrich(app, mergedFull) } catch (_: Exception) { false }
+            if (enriched && recentsGen.get() == gen) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && recentsGen.get() == gen) {
+                        if (tab == 0) refreshPad()
+                        if (tab == 1 && recentFilter != 7) refreshRecents?.invoke(false)
                     }
                 }
-                if (visualChange) {
-                    WeeklySummary.invalidate()
-                    refreshWeek?.invoke()
-                }
             }
-            saveCache(r)
-            val c = try { Data.contacts(this) } catch (e: Exception) { emptyList() }
-            val ppl = try { Data.people(this) } catch (e: Exception) { emptyList() }
-            val grp = try { Data.groups(this) } catch (e: Exception) { emptyMap() }
-            val mem = try { Data.members(this) } catch (e: Exception) { emptyMap() }
-            val bd = try { Data.birthdaysThisMonth(this) } catch (e: Exception) { emptySet() }
-            val hid = Data.hiddenLookups(this)
-            val g = Guard.log(this, 100)
+        }
+    }
+
+    private fun loadSecondaryData() {
+        val app = applicationContext
+        contactsIo.execute {
+            val c = try { Data.contacts(app) } catch (e: Exception) { emptyList() }
+            val ppl = try { Data.people(app) } catch (e: Exception) { emptyList() }
+            val grp = try { Data.groups(app) } catch (e: Exception) { emptyMap() }
+            val mem = try { Data.members(app) } catch (e: Exception) { emptyMap() }
+            val bd = try { Data.birthdaysThisMonth(app) } catch (e: Exception) { emptySet() }
+            val hid = Data.hiddenLookups(app)
+            val g = Guard.log(app, 100)
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 val peopleChanged = ppl != people || grp != groups || mem != members || bd != bdayIds || hid != hiddenLookups
                 val stoppedChanged = g != stopped
                 contacts = c; people = ppl; groups = grp; members = mem; bdayIds = bd; hiddenLookups = hid; stopped = g
@@ -305,10 +433,11 @@ class MainActivity : SahlActivity() {
                 }   // never rebuild the keypad
                 MissedWidget.refresh(this)
             }
-        }.start()
+        }
     }
 
     private fun show() {
+        topInsertionGuard.reset()
         refreshRecents = null
         refreshWeek = null
         refreshStopped = null
@@ -592,8 +721,19 @@ class MainActivity : SahlActivity() {
         }
 
         refreshRecents = { force ->
+            val prev = adapter.list
             val next = filteredRecents()
-            val visualChange = force || !sameRecents(next, adapter.list)
+            val headerCount = lv.headerViewsCount
+            val firstPos = lv.firstVisiblePosition
+            val firstTop = lv.getChildAt(0)?.top ?: 0
+            val wasAtTop = firstPos <= headerCount && (firstPos < headerCount || firstTop >= -px(4))
+            val listVisible = tab == 1 && recentFilter != 7 && lv.visibility == View.VISIBLE
+            val shift = if (force) {
+                TopInsertionTapGuard.TopInsertionResult(false, 0)
+            } else {
+                topInsertionGuard.onListUpdated(prev, next, listVisible, SystemClock.uptimeMillis())
+            }
+            val visualChange = force || !sameRecents(next, prev)
             adapter.list = next
             if (visualChange) adapter.notifyDataSetChanged()
             val isEmpty = next.isEmpty()
@@ -611,11 +751,18 @@ class MainActivity : SahlActivity() {
                 showAllBtn.visibility = if (hasActiveFilter) View.VISIBLE else View.GONE
             } else if (force) {
                 lv.setSelection(0)
+            } else if (shift.topInserted) {
+                if (wasAtTop) {
+                    lv.setSelection(0)
+                } else if (shift.insertedCount > 0) {
+                    lv.setSelectionFromTop(firstPos + shift.insertedCount, firstTop)
+                }
             }
             updateWeekVisibility()
         }
 
         applyFilter = {
+            topInsertionGuard.reset()
             for ((id, tv) in filterChips) {
                 val on = recentFilter == id
                 tv.background = round(if (on) col(R.color.emerald) else col(R.color.tonal), 18f)
@@ -665,7 +812,7 @@ class MainActivity : SahlActivity() {
                 2 -> (r.type == CallLog.Calls.MISSED_TYPE || r.type == CallLog.Calls.REJECTED_TYPE) &&
                     r.number.isNotBlank() && Norm.phoneKey(r.number) in unreturnedKeys
                 3 -> r.number.isNotBlank() && Norm.phoneKey(r.number) in noteAllKeys
-                4 -> r.number.isNotBlank() && !Lookup.caller(this, r.number).saved
+                4 -> r.number.isNotBlank() && (Lookup.cachedCaller(r.number)?.let { !it.saved } ?: r.name.isNullOrBlank())
                 5 -> simMatcher?.matchesSlot(0, r.accountId, r.subIds) == true
                 6 -> simMatcher?.matchesSlot(1, r.accountId, r.subIds) == true
                 else -> true
@@ -687,7 +834,7 @@ class MainActivity : SahlActivity() {
         val dq = Norm.digits(q)
         val noteKeys = CallNotes.numbersMatching(this, q)
         return base.filter { r ->
-            val name = Norm.text(Lookup.caller(this, r.number).name ?: r.name ?: "")
+            val name = Norm.text(Lookup.cachedCaller(r.number)?.name ?: r.name ?: "")
             words.all { name.contains(it) } || (dq.length >= 3 && Norm.digits(r.number).contains(dq)) || Norm.phoneKey(r.number) in noteKeys
         }
     }
@@ -695,7 +842,15 @@ class MainActivity : SahlActivity() {
     private inner class RecentsAdapter(var list: List<Recent>) : BaseAdapter() {
         override fun getCount() = list.size
         override fun getItem(p: Int) = list[p]
-        override fun getItemId(p: Int) = p.toLong()
+        override fun hasStableIds() = true
+        override fun getItemId(p: Int): Long {
+            val r = list[p]
+            r.ids.firstOrNull()?.let { return it }
+            var h = Norm.phoneKey(r.number).hashCode().toLong()
+            h = 31L * h + r.date
+            h = 31L * h + r.type
+            return h
+        }
 
         inner class Holder(
             val head: TextView,
@@ -759,13 +914,17 @@ class MainActivity : SahlActivity() {
                     if (rec.number.isNotBlank()) addContactWithNumber(rec.number, holderRef.boundName)
                 }
                 val callBtn = iconButton(R.drawable.ic_call, 0, col(R.color.emerald), 44, 22) {
+                    if (topInsertionGuard.shouldIgnoreDirectCallTap(SystemClock.uptimeMillis())) return@iconButton
                     holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { call(it) }
                 }
                 row.addView(waBtn); row.addView(addBtn); row.addView(callBtn)
 
                 val swipe = SwipeRow(
                     this@MainActivity, row, col(R.color.bg),
-                    R.drawable.ic_call, col(R.color.ok), { holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { call(it) } },
+                    R.drawable.ic_call, col(R.color.ok), {
+                        if (topInsertionGuard.shouldIgnoreDirectCallTap(SystemClock.uptimeMillis())) return@SwipeRow
+                        holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { call(it) }
+                    },
                     R.drawable.ic_chat, col(R.color.emerald), { holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { sms(it) } }
                 )
                 h = Holder(head, swipe, f, iv, letter, fallbackIcon, titleTv, subTv, trailIcon, waBtn, addBtn, callBtn)
@@ -791,10 +950,14 @@ class MainActivity : SahlActivity() {
             h.head.visibility = if (showHead) View.VISIBLE else View.GONE
             if (showHead) h.head.text = dayLabel(r.date)
 
-            val who = Lookup.caller(this@MainActivity, r.number)
-            val name = who.name ?: r.name
-            val saved = who.name != null && who.saved
-            val unsavedName = name != null && !saved
+            val who = Lookup.cachedCaller(r.number)
+            val name = who?.name ?: r.name
+            val saved = when {
+                who != null -> who.name != null && who.saved
+                else -> !r.name.isNullOrBlank()
+            }
+            val unsavedName = who != null && name != null && !saved
+            val photoUri = who?.photo ?: r.photoUri
             val missed = r.type == CallLog.Calls.MISSED_TYPE || r.type == CallLog.Calls.REJECTED_TYPE
             val unanswered = r.type == CallLog.Calls.OUTGOING_TYPE && r.duration == 0L
             val (ic, color) = when (r.type) {
@@ -819,7 +982,7 @@ class MainActivity : SahlActivity() {
             val initStr = initial(avatarName)
             h.letter.text = initStr
             h.fallbackIcon.visibility = if (initStr.isEmpty()) View.VISIBLE else View.GONE
-            Thumbs.load(this@MainActivity, null, h.iv, h.letter)
+            Thumbs.load(this@MainActivity, photoUri, h.iv, h.letter)
 
             h.title.text = titleText
             h.title.setTextColor(if (missed) col(R.color.danger) else col(R.color.text))
@@ -992,7 +1155,11 @@ class MainActivity : SahlActivity() {
                 })
         })
         items.add(Triple(R.drawable.ic_block, getString(R.string.block)) { toast(if (Guard.block(this, r.number)) R.string.blocked_done else R.string.make_default) })
-        items.add(Triple(R.drawable.ic_delete, getString(R.string.delete_entry)) { Data.deleteRecent(this, r); load() })
+        items.add(Triple(R.drawable.ic_delete, getString(R.string.delete_entry)) {
+            RecentsStore.remove(r)
+            Data.deleteRecent(this, r)
+            loadRecentsTwoStage()
+        })
         sheet(name ?: r.number, items)
     }
 

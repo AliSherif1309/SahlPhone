@@ -17,14 +17,18 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.CallLog
 import android.provider.ContactsContract.PhoneLookup
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.CallEndpoint
+import android.telecom.DisconnectCause
 import android.telecom.InCallService
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telecom.VideoProfile
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /** Who is calling: name from Sahl Contacts (Sahl Union) or Android contacts. */
@@ -88,6 +92,25 @@ object Lookup {
         }
     }
 
+    fun cachedCaller(number: String): Caller? {
+        if (number.isBlank()) return Caller(null, null, false)
+        return cache[number]
+    }
+
+    fun batchEnrich(c: Context, items: List<Recent>): Boolean {
+        val numbers = items.map { it.number }.filter { it.isNotBlank() }.distinct()
+        if (numbers.isEmpty()) return false
+        val before = numbers.associateWith { cache[it] }
+        clearUnsaved()
+        for (n in numbers) caller(c, n)
+        for (x in items) {
+            if (x.number.isNotBlank() && !x.name.isNullOrBlank() && caller(c, x.number).name == null) {
+                remember(c, x.number, x.name)
+            }
+        }
+        return numbers.any { n -> before[n] != cache[n] }
+    }
+
     fun clearUnsaved() {
         cache.entries.removeIf { !it.value.saved }
     }
@@ -118,6 +141,53 @@ object CallManager {
     var btRecoveryState: BtCallRecoveryState = BtCallRecoveryPolicy.onNewCall()
     var btReconnecting: Boolean = false
     internal var btRecoveryCall: Call? = null
+    internal val optimisticRecorded: MutableSet<Call> =
+        Collections.newSetFromMap(IdentityHashMap<Call, Boolean>())
+
+    internal fun recordOptimisticDisconnect(call: Call) {
+        synchronized(optimisticRecorded) {
+            if (!optimisticRecorded.add(call)) return
+        }
+        val details = call.details
+        val number = call.number()
+        val conn = details?.connectTimeMillis ?: 0L
+        val wasOutgoing = if (Build.VERSION.SDK_INT >= 29) {
+            details?.callDirection == Call.Details.DIRECTION_OUTGOING
+        } else {
+            call !in rang
+        }
+        val disconnectCode = details?.disconnectCause?.code
+        val type = when {
+            wasOutgoing -> CallLog.Calls.OUTGOING_TYPE
+            conn > 0L -> CallLog.Calls.INCOMING_TYPE
+            disconnectCode == DisconnectCause.REJECTED -> CallLog.Calls.REJECTED_TYPE
+            else -> CallLog.Calls.MISSED_TYPE
+        }
+        val now = System.currentTimeMillis()
+        val durationSec = if (conn > 0L) ((now - conn) / 1000L).coerceAtLeast(0L) else 0L
+        val creation = details?.creationTimeMillis ?: 0L
+        val dateMs = if (creation in (now - 86_400_000L)..(now + 5_000L)) creation else now
+        val cached = Lookup.cachedCaller(number)
+        val name = cached?.name ?: call.displayName()
+        val photo = cached?.photo
+        val accountId = details?.accountHandle?.id
+        RecentsStore.prependOptimistic(
+            Recent(
+                ids = emptyList(),
+                number = number,
+                name = name,
+                type = type,
+                date = dateMs,
+                duration = durationSec,
+                count = 1,
+                accountId = accountId,
+                photoUri = photo,
+                optimistic = true
+            ),
+            nowMs = now
+        )
+    }
+
     private var pendingBtRecovery: Runnable? = null
     private var pendingBtVerify: Runnable? = null
 
@@ -386,7 +456,10 @@ object CallManager {
             if (state == Call.STATE_ACTIVE && (prev == Call.STATE_DIALING || prev == Call.STATE_CONNECTING)) pulse(service, 45L)
             if (state == Call.STATE_DISCONNECTED && prev == Call.STATE_ACTIVE) pulse(service, 30L)
             service?.let { Lookup.remember(it, call.number(), call.displayName()) }
-            if (state == Call.STATE_DISCONNECTED) lastDisconnectCause = call.details?.disconnectCause?.code
+            if (state == Call.STATE_DISCONNECTED) {
+                lastDisconnectCause = call.details?.disconnectCause?.code
+                recordOptimisticDisconnect(call)
+            }
             if (state == Call.STATE_DISCONNECTED || state == Call.STATE_DISCONNECTING) {
                 if (primary() == null) resetBtRecoveryForNewCall(null)
             } else if (state == Call.STATE_ACTIVE || state == Call.STATE_DIALING) {
@@ -447,6 +520,7 @@ class SahlInCallService : InCallService() {
     }
 
     override fun onCallRemoved(call: Call) {
+        CallManager.recordOptimisticDisconnect(call)
         CallerAnnouncer.stop()
         // Answered call ended → offer a note; missed calls → refresh the widget
         try {
@@ -500,6 +574,7 @@ class SahlInCallService : InCallService() {
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ MissedWidget.refresh(this) }, 1500)
         call.unregisterCallback(CallManager.callback)
         CallManager.calls.remove(call)
+        synchronized(CallManager.optimisticRecorded) { CallManager.optimisticRecorded.remove(call) }
         if (CallManager.primary() == null) {
             CallManager.resetBtRecoveryForNewCall(null)
         }
