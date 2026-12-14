@@ -80,7 +80,7 @@ class InCallActivity : SahlActivity() {
     private lateinit var dtmfTv: TextView
     private lateinit var notePanel: LinearLayout
     private lateinit var noteEdit: EditText
-    private lateinit var topSpacer: View
+    private lateinit var topScroll: ScrollView
 
     private val tiles = HashMap<String, GridTile>()
     private val secondaryPills = HashMap<String, View>()
@@ -150,41 +150,49 @@ class InCallActivity : SahlActivity() {
             root.addView(buildPreviewBar(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
         }
 
+        // Scrollable upper identity section with weight=1 so bottom call controls and End button never clip.
+        val topContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, px(8))
+        }
+
         // Top badges (Prayer silence / Held call)
         prayerTv = glassPill(getString(R.string.silenced_prayer), 0x33D4AF37, col(R.color.w_gold), col(R.color.w_gold)).apply {
             visibility = View.GONE
         }
-        root.addView(prayerTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(8) })
+        topContent.addView(prayerTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(6) })
 
         heldTv = glassPill("", glassFill, glassStroke, white).apply { visibility = View.GONE }
-        root.addView(heldTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(8) })
+        topContent.addView(heldTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(6) })
 
         btRecoveryTv = glassPill(getString(R.string.bt_reconnecting), 0x33D4AF37, col(R.color.w_gold), col(R.color.w_gold)).apply {
             visibility = View.GONE
         }
-        root.addView(btRecoveryTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(8) })
+        topContent.addView(btRecoveryTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(6) })
 
         // Caller identity section
-        val (f, iv, letter) = avatar(108)
+        val (f, iv, letter) = avatar(88)
         avatarBox = f; avatarImg = iv; avatarLetter = letter
-        root.addView(f, LinearLayout.LayoutParams(px(108), px(108)).apply { topMargin = px(4) })
+        topContent.addView(f, LinearLayout.LayoutParams(px(88), px(88)).apply { topMargin = px(2) })
 
-        nameTv = text("", 28f, white, true).apply {
+        nameTv = text("", 24f, white, true).apply {
             gravity = Gravity.CENTER
-            setPadding(px(8), px(14), px(8), 0)
+            setPadding(px(8), px(10), px(8), 0)
+            setLineSpacing(0f, 0.96f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
-        numberTv = text("", 15f, soft).apply {
+        numberTv = text("", 14.5f, soft).apply {
             gravity = Gravity.CENTER
             textDirection = View.TEXT_DIRECTION_LTR
             setPadding(px(8), px(2), px(8), 0)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        statusTv = text("", 16f, col(R.color.w_gold), true).apply {
+        statusTv = text("", 15.5f, col(R.color.w_gold), true).apply {
             gravity = Gravity.CENTER
-            setPadding(0, px(6), 0, 0)
+            setPadding(0, px(4), 0, 0)
         }
         simBadgeTv = text("", 12f, col(R.color.w_gold), true).apply {
             gravity = Gravity.CENTER
@@ -193,30 +201,30 @@ class InCallActivity : SahlActivity() {
                 cornerRadius = 14f * dp
                 setStroke(px(1), col(R.color.w_gold))
             }
-            setPadding(px(12), px(4), px(12), px(4))
+            setPadding(px(12), px(3), px(12), px(3))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
 
-        root.addView(nameTv)
-        root.addView(numberTv)
-        root.addView(statusTv)
-        root.addView(simBadgeTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(8) })
+        topContent.addView(nameTv, LinearLayout.LayoutParams(-1, -2))
+        topContent.addView(numberTv)
+        topContent.addView(statusTv)
+        topContent.addView(simBadgeTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(6) })
 
         // Compact tonal card for caller facts, warnings, and saved note preview
         infoCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = round(cardFill, 18f, cardStroke)
-            setPadding(px(14), px(10), px(14), px(10))
+            setPadding(px(14), px(8), px(14), px(8))
             visibility = View.GONE
         }
         warnTv = text("", 12.5f, white, true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(px(10), px(5), px(10), px(5))
+            setPadding(px(10), px(4), px(10), px(4))
             visibility = View.GONE
         }
         factsTv = text("", 13f, soft).apply {
@@ -230,25 +238,30 @@ class InCallActivity : SahlActivity() {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             background = round(0x22FFFFFF, 12f)
-            setPadding(px(10), px(6), px(10), px(6))
+            setPadding(px(10), px(5), px(10), px(5))
             visibility = View.GONE
             setOnClickListener { toggleNotePanel(true) }
         }.press(12f)
         infoCard.addView(warnTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(4) })
         infoCard.addView(factsTv, LinearLayout.LayoutParams(-1, -2))
-        infoCard.addView(notePreviewTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
-        root.addView(infoCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
+        infoCard.addView(notePreviewTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(5) })
+        topContent.addView(infoCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
 
         // Collapsible inline in-call notes panel
         notePanel = buildNotePanel()
-        root.addView(notePanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+        topContent.addView(notePanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
 
         // Polished DTMF keypad surface (hidden until requested)
         padBox = buildKeypadSurface()
-        root.addView(padBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+        topContent.addView(padBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
 
-        topSpacer = View(this)
-        root.addView(topSpacer, LinearLayout.LayoutParams(1, 0, 1f))
+        topScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(topContent, FrameLayout.LayoutParams(-1, -2))
+        }
+        root.addView(topScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // Active-call controls: balanced 3x2 grid + contextual secondary pill bar + End button
         activeBox = LinearLayout(this).apply {
@@ -259,7 +272,7 @@ class InCallActivity : SahlActivity() {
         val gridCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = round(cardFill, 26f, cardStroke)
-            setPadding(px(10), px(14), px(10), px(12))
+            setPadding(px(10), px(10), px(10), px(8))
         }
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row1.addView(makeGridTile("mute", R.drawable.ic_mic, getString(R.string.mute)) {
@@ -279,7 +292,7 @@ class InCallActivity : SahlActivity() {
 
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, px(8), 0, 0)
+            setPadding(0, px(4), 0, 0)
         }
         row2.addView(makeGridTile("hold", R.drawable.ic_pause, getString(R.string.hold)) {
             if (previewMode) {
@@ -305,7 +318,7 @@ class InCallActivity : SahlActivity() {
         extraRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, px(12), 0, 0)
+            setPadding(0, px(8), 0, 0)
         }
         val btReconnectPill = secondaryPill("bt_reconnect", R.drawable.ic_bluetooth, R.string.bt_reconnect) {
             if (previewMode) {
@@ -352,7 +365,7 @@ class InCallActivity : SahlActivity() {
 
         activeBox.addView(
             endCallPill(),
-            LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(16) }
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(10) }
         )
         root.addView(activeBox, LinearLayout.LayoutParams(-1, -2))
 
@@ -616,15 +629,15 @@ class InCallActivity : SahlActivity() {
         }
         val lbl = text(labelText, 12f, soft).apply {
             gravity = Gravity.CENTER
-            setPadding(px(4), px(6), px(4), 0)
+            setPadding(px(4), px(4), px(4), 0)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(px(4), px(4), px(4), px(4))
-            addView(circle, LinearLayout.LayoutParams(px(58), px(58)))
+            setPadding(px(4), px(3), px(4), px(3))
+            addView(circle, LinearLayout.LayoutParams(px(54), px(54)))
             addView(lbl, LinearLayout.LayoutParams(-1, -2))
         }
         val tile = GridTile(box, circle, iv, lbl)
@@ -706,7 +719,7 @@ class InCallActivity : SahlActivity() {
             gravity = Gravity.CENTER
             background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), bg, mask)
             elevation = 4f * dp
-            setPadding(px(32), px(15), px(34), px(15))
+            setPadding(px(32), px(13), px(34), px(13))
             addView(icon(R.drawable.ic_call_end, white, 26))
             addView(text(label, 16f, white, true).apply {
                 setPaddingRelative(px(10), 0, 0, 0)
