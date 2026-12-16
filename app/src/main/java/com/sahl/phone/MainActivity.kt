@@ -56,6 +56,7 @@ class MainActivity : SahlActivity() {
     private var weekHasCalls = false
     private var weekExpanded = false
     private var refreshWeek: (() -> Unit)? = null
+    private var refreshWeekVisibility: (() -> Unit)? = null
     private var refreshStopped: (() -> Unit)? = null
     private var refreshContacts: (() -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -149,6 +150,7 @@ class MainActivity : SahlActivity() {
         val snap = RecentsStore.snapshot()
         if (snap.isNotEmpty()) recents = snap
         renderTabs(); renderCallBar()
+        refreshWeekVisibility?.invoke()
         CallManager.listeners.add(callListener)
         content.post { renderBanner(); load() }
         // Opening the app on Recents clears the missed-call notice and badge
@@ -460,6 +462,7 @@ class MainActivity : SahlActivity() {
         topInsertionGuard.reset()
         refreshRecents = null
         refreshWeek = null
+        refreshWeekVisibility = null
         refreshStopped = null
         refreshContacts = null
         content.removeAllViews()
@@ -738,7 +741,22 @@ class MainActivity : SahlActivity() {
         }
 
         fun updateWeekVisibility() {
-            week.visibility = if (recentFilter == 0 && dateFilter == 0 && recentQuery.isBlank() && weekHasCalls) View.VISIBLE else View.GONE
+            week.visibility = if (
+                RecentsSummaryBarPolicy.shouldShowSummaryBar(
+                    enabled = RecentsSummaryBarPolicy.isEnabled(this),
+                    recentFilter = recentFilter,
+                    dateFilter = dateFilter,
+                    recentQuery = recentQuery,
+                    weekHasCalls = weekHasCalls
+                )
+            ) View.VISIBLE else View.GONE
+        }
+        refreshWeekVisibility = {
+            if (RecentsSummaryBarPolicy.isEnabled(this) && WeeklySummary.peek() == null) {
+                refreshWeek?.invoke()
+            } else {
+                updateWeekVisibility()
+            }
         }
 
         refreshRecents = { force ->
@@ -1084,7 +1102,15 @@ class MainActivity : SahlActivity() {
             }
             c.addView(summaryRow, LinearLayout.LayoutParams(-1, -2))
             if (details.childCount > 0) c.addView(details, LinearLayout.LayoutParams(-1, -2))
-            box.visibility = if (recentFilter == 0 && dateFilter == 0 && recentQuery.isBlank()) View.VISIBLE else View.GONE
+            box.visibility = if (
+                RecentsSummaryBarPolicy.shouldShowSummaryBar(
+                    enabled = RecentsSummaryBarPolicy.isEnabled(this),
+                    recentFilter = recentFilter,
+                    dateFilter = dateFilter,
+                    recentQuery = recentQuery,
+                    weekHasCalls = weekHasCalls
+                )
+            ) View.VISIBLE else View.GONE
         }
         fun fetch() {
             Thread {
@@ -1094,7 +1120,7 @@ class MainActivity : SahlActivity() {
         }
         refreshWeek = { fetch() }
         val cached = WeeklySummary.peek()
-        if (cached != null) bind(cached) else fetch()
+        if (cached != null) bind(cached) else if (RecentsSummaryBarPolicy.isEnabled(this)) fetch()
         return box
     }
 
