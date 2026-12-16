@@ -244,4 +244,11 @@
     <string name="badge_busy">Busy</string>
     <string name="last_called_badge">Last called</string>
     <string name="last_called_subtitle">Last: %1$s · %2$s</string>
+    <string name="recents_calendar">Call calendar</string>
+    <string name="clear_date_filter">Show all days</string>
+    <string name="jump_to_day">Jump to day</string>
+    <string name="filter_by_day">Filter this day</string>
+    <string name="calls_on_day">%1$d calls on this day</string>
+    <string name="one_call_on_day">1 call on this day</string>
+    <string name="no_calls_on_day">No calls on this day</string>
 </resources>

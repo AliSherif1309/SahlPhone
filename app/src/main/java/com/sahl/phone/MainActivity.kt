@@ -22,10 +22,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.WeekFields
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -622,7 +626,7 @@ class MainActivity : SahlActivity() {
         if (recentQuery.isNotEmpty()) searchEt.setText(recentQuery)
         box.addView(search, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(2), px(16), px(6)) })
 
-        val chips = LinearLayout(this).apply { setPadding(px(16), 0, px(16), px(6)); gravity = Gravity.CENTER_VERTICAL }
+        val chips = LinearLayout(this).apply { setPadding(px(16), 0, px(6), px(6)); gravity = Gravity.CENTER_VERTICAL }
         val filterSpecs = mutableListOf(
             0 to getString(R.string.all),
             1 to getString(R.string.missed),
@@ -638,7 +642,9 @@ class MainActivity : SahlActivity() {
 
         val filterChips = ArrayList<Pair<Int, TextView>>()
         lateinit var dateChip: TextView
+        lateinit var calendarBtn: FrameLayout
         lateinit var applyFilter: () -> Unit
+        lateinit var openCalendarSheet: (LocalDate?) -> Unit
 
         for ((id, lbl) in filterSpecs) {
             val tv = text(lbl, 13f, col(R.color.text), false).apply {
@@ -676,13 +682,9 @@ class MainActivity : SahlActivity() {
                 )
                 sahlChoiceSheet(getString(R.string.pick_date), options, dateFilter) { picked ->
                     if (picked == 5) {
-                        val d = pickedDay ?: LocalDate.now()
-                        android.app.DatePickerDialog(this@MainActivity, { _, y, m, day ->
-                            pickedDay = LocalDate.of(y, m + 1, day)
-                            dateFilter = 5
-                            applyFilter()
-                        }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+                        openCalendarSheet(pickedDay)
                     } else {
+                        if (picked == 0) pickedDay = null
                         dateFilter = picked
                         applyFilter()
                     }
@@ -690,7 +692,26 @@ class MainActivity : SahlActivity() {
             }
         }.press(18f)
         chips.addView(dateChip, LinearLayout.LayoutParams(-2, -2))
-        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        filterRow.addView(
+            HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        calendarBtn = iconButton(R.drawable.ic_calendar, col(R.color.tonal), col(R.color.emerald), 36, 18) {
+            openCalendarSheet(pickedDay)
+        }.apply {
+            contentDescription = getString(R.string.recents_calendar)
+        }
+        filterRow.addView(calendarBtn, LinearLayout.LayoutParams(px(36), px(36)).apply {
+            marginStart = px(4)
+            marginEnd = px(16)
+            bottomMargin = px(6)
+        })
+        box.addView(filterRow, LinearLayout.LayoutParams(-1, -2))
 
         val recentsArea = FrameLayout(this)
         val lv = ListView(this).apply {
@@ -699,9 +720,81 @@ class MainActivity : SahlActivity() {
         }
         val week = weekCard()
         lv.addHeaderView(FrameLayout(this).apply { addView(week, FrameLayout.LayoutParams(-1, -2)) }, null, false)
-        val adapter = RecentsAdapter(filteredRecents())
+
+        var stickyBoundDay: LocalDate? = null
+        val (stickyPill, stickyGregTv, stickyHijriTv) = buildDayPillView {
+            openCalendarSheet(stickyBoundDay)
+        }
+        stickyPill.elevation = 4f * dp
+        val stickyWrap = FrameLayout(this).apply {
+            setPadding(px(16), px(6), px(16), px(4))
+            visibility = View.GONE
+            addView(stickyPill, FrameLayout.LayoutParams(-1, -2))
+        }
+
+        val adapter = RecentsAdapter(filteredRecents()) { day ->
+            openCalendarSheet(day)
+        }
         lv.adapter = adapter
         recentsArea.addView(lv, FrameLayout.LayoutParams(-1, -1))
+        recentsArea.addView(stickyWrap, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+
+        fun updateStickyDayHeader() {
+            val list = adapter.list
+            if (list.isEmpty() || lv.visibility != View.VISIBLE || lv.childCount == 0) {
+                stickyWrap.visibility = View.GONE
+                return
+            }
+            val headerCount = lv.headerViewsCount
+            val firstPos = lv.firstVisiblePosition
+            var topAdapterIdx = -1
+            var topChild: View? = null
+            for (i in 0 until lv.childCount) {
+                val idx = (firstPos + i) - headerCount
+                if (idx in list.indices) {
+                    val c = lv.getChildAt(i)
+                    if (c != null && c.bottom > 0) {
+                        topAdapterIdx = idx
+                        topChild = c
+                        break
+                    }
+                }
+            }
+            if (topAdapterIdx !in list.indices || topChild == null) {
+                stickyWrap.visibility = View.GONE
+                return
+            }
+            val posInfo = RecentsDayGrouper.groupPosition(list, topAdapterIdx)
+            if (posInfo.isFirstInDay && topChild.top >= 0) {
+                stickyWrap.visibility = View.GONE
+                return
+            }
+            stickyBoundDay = posInfo.day
+            bindDayPill(stickyGregTv, stickyHijriTv, posInfo.day)
+            stickyWrap.visibility = View.VISIBLE
+
+            val stickyH = stickyWrap.height
+            var nextHeaderTop = Int.MAX_VALUE
+            if (stickyH > 0) {
+                for (i in 0 until lv.childCount) {
+                    val idx = (firstPos + i) - headerCount
+                    if (idx in list.indices && idx > topAdapterIdx) {
+                        if (RecentsDayGrouper.groupPosition(list, idx).isFirstInDay) {
+                            nextHeaderTop = lv.getChildAt(i)?.top ?: Int.MAX_VALUE
+                            break
+                        }
+                    }
+                }
+            }
+            stickyWrap.translationY = if (nextHeaderTop < stickyH) (nextHeaderTop - stickyH).toFloat() else 0f
+        }
+
+        lv.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
+            override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
+                updateStickyDayHeader()
+            }
+        })
 
         val emptyTitle = text("", 15f, col(R.color.sub)).apply {
             gravity = Gravity.CENTER
@@ -779,6 +872,7 @@ class MainActivity : SahlActivity() {
             lv.visibility = if (isEmpty) View.GONE else View.VISIBLE
             emptyBox.visibility = if (isEmpty) View.VISIBLE else View.GONE
             if (isEmpty) {
+                stickyWrap.visibility = View.GONE
                 val hasActiveFilter = recentFilter != 0 || dateFilter != 0 || recentQuery.isNotBlank()
                 emptyTitle.text = when {
                     recentQuery.isNotBlank() || dateFilter != 0 -> getString(R.string.no_matching_calls)
@@ -798,6 +892,7 @@ class MainActivity : SahlActivity() {
                 }
             }
             updateWeekVisibility()
+            lv.post { updateStickyDayHeader() }
         }
 
         applyFilter = {
@@ -814,12 +909,59 @@ class MainActivity : SahlActivity() {
             dateChip.setTextColor(if (dateOn) col(R.color.emerald) else col(R.color.sub))
             dateChip.typeface = android.graphics.Typeface.create(font, if (dateOn) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
 
+            val calOn = dateFilter == 5
+            calendarBtn.background = round(
+                if (calOn) col(R.color.emerald) else col(R.color.tonal),
+                18f,
+                if (dateOn && !calOn) col(R.color.gold) else 0
+            )
+            (calendarBtn.getChildAt(0) as? ImageView)?.imageTintList = ColorStateList.valueOf(
+                if (calOn) 0xFFFFFFFF.toInt() else col(R.color.emerald)
+            )
+
             val isStopped = recentFilter == 7
             search.visibility = if (isStopped) View.GONE else View.VISIBLE
             dateChip.visibility = if (isStopped) View.GONE else View.VISIBLE
+            calendarBtn.visibility = if (isStopped) View.GONE else View.VISIBLE
             recentsArea.visibility = if (isStopped) View.GONE else View.VISIBLE
             stoppedBox.visibility = if (isStopped) View.VISIBLE else View.GONE
-            if (isStopped) refreshStopped?.invoke() else refreshRecents?.invoke(true)
+            if (isStopped) {
+                stickyWrap.visibility = View.GONE
+                refreshStopped?.invoke()
+            } else {
+                refreshRecents?.invoke(true)
+            }
+        }
+
+        openCalendarSheet = { initialDay ->
+            showRecentsCalendarSheet(
+                initialDay = initialDay,
+                onJumpToDay = { targetDay ->
+                    var idx = RecentsDayGrouper.findFirstIndexForDay(adapter.list, targetDay)
+                    if (idx < 0 && dateFilter != 0) {
+                        dateFilter = 0
+                        pickedDay = null
+                        applyFilter()
+                        idx = RecentsDayGrouper.findFirstIndexForDay(adapter.list, targetDay)
+                    }
+                    if (idx >= 0) {
+                        lv.post {
+                            lv.setSelectionFromTop(lv.headerViewsCount + idx, 0)
+                            lv.post { updateStickyDayHeader() }
+                        }
+                    }
+                },
+                onFilterDay = { targetDay ->
+                    pickedDay = targetDay
+                    dateFilter = 5
+                    applyFilter()
+                },
+                onClearFilter = {
+                    dateFilter = 0
+                    pickedDay = null
+                    applyFilter()
+                }
+            )
         }
 
         content.addView(box)
@@ -878,7 +1020,285 @@ class MainActivity : SahlActivity() {
         }
     }
 
-    private inner class RecentsAdapter(var list: List<Recent>) : BaseAdapter() {
+    private fun buildDayPillView(onTap: () -> Unit): Triple<LinearLayout, TextView, TextView> {
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(col(R.color.recents_day_pill_bg), 20f, col(R.color.recents_day_pill_stroke))
+            setPaddingRelative(px(14), px(7), px(14), px(7))
+            setOnClickListener { onTap() }
+        }.press(20f)
+        val gregTv = text("", 12.5f, col(R.color.emerald), true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val hijriTv = text("", 12f, col(R.color.sub), true).apply {
+            maxLines = 1
+            setPaddingRelative(px(10), 0, 0, 0)
+        }
+        pill.addView(gregTv, LinearLayout.LayoutParams(0, -2, 1f))
+        pill.addView(hijriTv, LinearLayout.LayoutParams(-2, -2))
+        return Triple(pill, gregTv, hijriTv)
+    }
+
+    private fun bindDayPill(gregTv: TextView, hijriTv: TextView, day: LocalDate) {
+        val locale = resources.configuration.locales[0]
+        val today = LocalDate.now()
+        gregTv.text = RecentsHijriFormatter.formatGregorianDayHeader(
+            date = day,
+            today = today,
+            locale = locale,
+            todayLabel = getString(R.string.today_t),
+            yesterdayLabel = getString(R.string.yesterday_t)
+        )
+        hijriTv.text = RecentsHijriFormatter.formatCompactHijri(day, isArabicLocale())
+    }
+
+    private fun showRecentsCalendarSheet(
+        initialDay: LocalDate?,
+        onJumpToDay: (LocalDate) -> Unit,
+        onFilterDay: (LocalDate) -> Unit,
+        onClearFilter: () -> Unit
+    ) {
+        val callCounts = RecentsDayGrouper.callCountByDay(recents)
+        val today = LocalDate.now()
+        val arabic = isArabicLocale()
+        val locale = resources.configuration.locales[0]
+        val firstDayOfWeek = WeekFields.of(locale).firstDayOfWeek
+
+        var selectedDay = initialDay ?: pickedDay ?: today
+        var currentMonth = YearMonth.from(selectedDay)
+
+        val d = android.app.Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(col(R.color.card))
+                val r = 26f * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(px(16), px(10), px(16), px(16))
+        }
+        box.addView(
+            View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) }
+        )
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), px(2), px(4), px(8))
+        }
+        titleRow.addView(
+            text(getString(R.string.recents_calendar), 17f, col(R.color.text), true),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        if (dateFilter != 0) {
+            val clearPill = text(getString(R.string.clear_date_filter), 12f, col(R.color.emerald), true).apply {
+                background = round(col(R.color.tonal), 14f, col(R.color.line))
+                setPadding(px(12), px(6), px(12), px(6))
+                setOnClickListener {
+                    d.dismiss()
+                    onClearFilter()
+                }
+            }.press(14f)
+            titleRow.addView(clearPill, LinearLayout.LayoutParams(-2, -2))
+        }
+        box.addView(titleRow)
+
+        val monthRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(2), 0, px(8))
+        }
+        val prevBtn = text("‹", 20f, col(R.color.emerald), true).apply {
+            gravity = Gravity.CENTER
+            background = round(col(R.color.tonal), 16f)
+            setPadding(px(12), px(4), px(12), px(4))
+        }.press(16f)
+        val monthCenter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val gregMonthTv = text("", 15f, col(R.color.text), true).apply { gravity = Gravity.CENTER }
+        val hijriMonthTv = text("", 12f, col(R.color.sub), false).apply { gravity = Gravity.CENTER }
+        monthCenter.addView(gregMonthTv)
+        monthCenter.addView(hijriMonthTv)
+        val nextBtn = text("›", 20f, col(R.color.emerald), true).apply {
+            gravity = Gravity.CENTER
+            background = round(col(R.color.tonal), 16f)
+            setPadding(px(12), px(4), px(12), px(4))
+        }.press(16f)
+        monthRow.addView(prevBtn, LinearLayout.LayoutParams(px(40), px(36)))
+        monthRow.addView(monthCenter, LinearLayout.LayoutParams(0, -2, 1f))
+        monthRow.addView(nextBtn, LinearLayout.LayoutParams(px(40), px(36)))
+        box.addView(monthRow)
+
+        val weekRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(2), 0, px(4))
+        }
+        for (offset in 0 until 7) {
+            val dow = DayOfWeek.of(((firstDayOfWeek.value - 1 + offset) % 7) + 1)
+            val label = dow.getDisplayName(TextStyle.SHORT, locale)
+            weekRow.addView(
+                text(label, 11.5f, col(R.color.sub), true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+        }
+        box.addView(weekRow)
+
+        val gridBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(gridBox, LinearLayout.LayoutParams(-1, -2))
+
+        val infoCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(col(R.color.tonal), 16f, col(R.color.line))
+            setPadding(px(14), px(10), px(14), px(10))
+        }
+        val infoTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val selGregTv = text("", 13.5f, col(R.color.emerald), true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val selHijriTv = text("", 12.5f, col(R.color.sub), true).apply {
+            maxLines = 1
+            setPaddingRelative(px(8), 0, 0, 0)
+        }
+        infoTop.addView(selGregTv, LinearLayout.LayoutParams(0, -2, 1f))
+        infoTop.addView(selHijriTv, LinearLayout.LayoutParams(-2, -2))
+        val selCountTv = text("", 12.5f, col(R.color.text), false).apply {
+            setPadding(0, px(4), 0, 0)
+        }
+        infoCard.addView(infoTop)
+        infoCard.addView(selCountTv)
+        box.addView(infoCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        lateinit var jumpBtn: TextView
+        lateinit var filterBtn: TextView
+        jumpBtn = pillButton(getString(R.string.jump_to_day), PillStyle.TONAL) {
+            d.dismiss()
+            onJumpToDay(selectedDay)
+        }
+        filterBtn = pillButton(getString(R.string.filter_by_day), PillStyle.PRIMARY) {
+            d.dismiss()
+            onFilterDay(selectedDay)
+        }
+        actionsRow.addView(jumpBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8) })
+        actionsRow.addView(filterBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(actionsRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
+
+        fun renderSelectedInfo() {
+            selGregTv.text = RecentsHijriFormatter.formatGregorianSelectedDay(selectedDay, locale)
+            selHijriTv.text = RecentsHijriFormatter.formatCompactHijri(selectedDay, arabic)
+            val count = callCounts[selectedDay] ?: 0
+            selCountTv.text = when (count) {
+                0 -> getString(R.string.no_calls_on_day)
+                1 -> getString(R.string.one_call_on_day)
+                else -> getString(R.string.calls_on_day, count)
+            }
+            val hasCalls = count > 0
+            jumpBtn.isEnabled = hasCalls
+            jumpBtn.alpha = if (hasCalls) 1f else 0.45f
+        }
+
+        fun renderMonth() {
+            val monthTitle = currentMonth.atDay(1).format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
+            gregMonthTv.text = if (arabic) RecentsHijriFormatter.toArabicDigits(monthTitle) else monthTitle
+            hijriMonthTv.text = RecentsHijriFormatter.formatHijriMonthSpan(currentMonth, arabic)
+
+            gridBox.removeAllViews()
+            val cells = RecentsCalendarGrid.buildMonthGrid(currentMonth, today, callCounts, firstDayOfWeek)
+            for (rowStart in cells.indices step 7) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, px(2), 0, px(2))
+                }
+                for (colIdx in 0 until 7) {
+                    val cell = cells[rowStart + colIdx]
+                    val date = cell.date
+                    if (date == null) {
+                        row.addView(View(this), LinearLayout.LayoutParams(0, px(42), 1f))
+                    } else {
+                        val isSelected = date == selectedDay
+                        val cellView = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                            setPadding(px(2), px(4), px(2), px(4))
+                            background = when {
+                                isSelected -> round(col(R.color.emerald), 14f)
+                                cell.isToday -> round(0, 14f, col(R.color.gold))
+                                else -> null
+                            }
+                            alpha = if (!isSelected && cell.isFuture) 0.45f else 1f
+                            setOnClickListener {
+                                selectedDay = date
+                                renderMonth()
+                                renderSelectedInfo()
+                            }
+                        }
+                        val dayText = if (arabic) RecentsHijriFormatter.toArabicDigits(date.dayOfMonth.toString()) else date.dayOfMonth.toString()
+                        val dayTv = text(
+                            dayText,
+                            13f,
+                            when {
+                                isSelected -> 0xFFFFFFFF.toInt()
+                                cell.isToday -> col(R.color.emerald)
+                                cell.hasCalls -> col(R.color.text)
+                                else -> col(R.color.sub)
+                            },
+                            isSelected || cell.isToday || cell.hasCalls
+                        ).apply { gravity = Gravity.CENTER }
+                        val dot = View(this).apply {
+                            background = oval(
+                                when {
+                                    isSelected -> 0xFFFFFFFF.toInt()
+                                    cell.isToday -> col(R.color.gold)
+                                    else -> col(R.color.emerald)
+                                }
+                            )
+                            visibility = if (cell.hasCalls) View.VISIBLE else View.INVISIBLE
+                        }
+                        cellView.addView(dayTv)
+                        cellView.addView(dot, LinearLayout.LayoutParams(px(5), px(5)).apply { topMargin = px(2) })
+                        row.addView(cellView, LinearLayout.LayoutParams(0, px(42), 1f))
+                    }
+                }
+                gridBox.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+
+        prevBtn.setOnClickListener { currentMonth = currentMonth.minusMonths(1); renderMonth() }
+        nextBtn.setOnClickListener { currentMonth = currentMonth.plusMonths(1); renderMonth() }
+
+        renderMonth()
+        renderSelectedInfo()
+
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        applySheetInsets(box, px(16))
+        d.show()
+        box.requestApplyInsets()
+    }
+
+    private inner class RecentsAdapter(
+        var list: List<Recent>,
+        private val onDayPillTap: (LocalDate) -> Unit
+    ) : BaseAdapter() {
         override fun getCount() = list.size
         override fun getItem(p: Int) = list[p]
         override fun hasStableIds() = true
@@ -892,7 +1312,11 @@ class MainActivity : SahlActivity() {
         }
 
         inner class Holder(
-            val head: TextView,
+            val headWrap: FrameLayout,
+            val gregTv: TextView,
+            val hijriTv: TextView,
+            val cardWrap: FrameLayout,
+            val divider: View,
             val swipe: SwipeRow,
             val av: FrameLayout,
             val iv: ImageView,
@@ -905,6 +1329,7 @@ class MainActivity : SahlActivity() {
             val addBtn: FrameLayout,
             val callBtn: FrameLayout
         ) {
+            var boundDay: LocalDate? = null
             var boundRecent: Recent? = null
             var boundName: String? = null
             var boundSaved: Boolean = false
@@ -917,11 +1342,16 @@ class MainActivity : SahlActivity() {
             val reuse = cv?.tag as? Holder
             if (reuse == null) {
                 outer = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-                val head = text("", 13f, col(R.color.emerald), true).apply {
-                    setPaddingRelative(px(22), px(14), px(22), px(4))
+                lateinit var holderRef: Holder
+                val (pill, gregTv, hijriTv) = buildDayPillView {
+                    holderRef.boundDay?.let { onDayPillTap(it) }
+                }
+                val headWrap = FrameLayout(this@MainActivity).apply {
+                    setPadding(px(16), px(8), px(16), px(6))
+                    addView(pill, FrameLayout.LayoutParams(-1, -2))
                 }
                 val row = LinearLayout(this@MainActivity).apply {
-                    gravity = Gravity.CENTER_VERTICAL; setPaddingRelative(px(18), px(9), px(10), px(9))
+                    gravity = Gravity.CENTER_VERTICAL; setPaddingRelative(px(14), px(10), px(8), px(10))
                 }.press(0f)
                 val (f, iv, letter) = avatar(46)
                 val fallbackIcon = ImageView(this@MainActivity).apply {
@@ -944,7 +1374,6 @@ class MainActivity : SahlActivity() {
                 val trailIcon = icon(R.drawable.ic_arrow_in, col(R.color.ok), 18)
                 row.addView(trailIcon)
 
-                lateinit var holderRef: Holder
                 val waBtn = iconButton(R.drawable.ic_whatsapp, 0, col(R.color.emerald), 38, 19) {
                     holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { whatsapp(it) }
                 }
@@ -959,14 +1388,29 @@ class MainActivity : SahlActivity() {
                 row.addView(waBtn); row.addView(addBtn); row.addView(callBtn)
 
                 val swipe = SwipeRow(
-                    this@MainActivity, row, col(R.color.bg),
+                    this@MainActivity, row, col(R.color.recents_day_card),
                     R.drawable.ic_call, col(R.color.ok), {
                         if (topInsertionGuard.shouldIgnoreDirectCallTap(SystemClock.uptimeMillis())) return@SwipeRow
                         holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { call(it) }
                     },
                     R.drawable.ic_chat, col(R.color.emerald), { holderRef.boundRecent?.number?.takeIf { it.isNotBlank() }?.let { sms(it) } }
                 )
-                h = Holder(head, swipe, f, iv, letter, fallbackIcon, titleTv, subTv, trailIcon, waBtn, addBtn, callBtn)
+                val divider = View(this@MainActivity).apply {
+                    setBackgroundColor(col(R.color.recents_day_divider))
+                }
+                val cardWrap = FrameLayout(this@MainActivity).apply {
+                    clipToOutline = true
+                    outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                    addView(swipe, FrameLayout.LayoutParams(-1, -2))
+                    addView(
+                        divider,
+                        FrameLayout.LayoutParams(-1, px(1).coerceAtLeast(1), Gravity.BOTTOM).apply {
+                            marginStart = px(16)
+                            marginEnd = px(16)
+                        }
+                    )
+                }
+                h = Holder(headWrap, gregTv, hijriTv, cardWrap, divider, swipe, f, iv, letter, fallbackIcon, titleTv, subTv, trailIcon, waBtn, addBtn, callBtn)
                 holderRef = h
                 row.setOnClickListener {
                     val num = holderRef.boundRecent?.number ?: ""
@@ -977,17 +1421,32 @@ class MainActivity : SahlActivity() {
                     recentMenu(rec, holderRef.boundName, holderRef.boundSaved)
                     true
                 }
-                outer.addView(head); outer.addView(swipe)
+                outer.addView(headWrap, LinearLayout.LayoutParams(-1, -2))
+                outer.addView(cardWrap, LinearLayout.LayoutParams(-1, -2).apply {
+                    marginStart = px(16)
+                    marginEnd = px(16)
+                })
                 outer.tag = h
             } else {
                 outer = cv as LinearLayout
                 h = reuse
             }
 
-            val day = dayOf(r.date)
-            val showHead = p == 0 || dayOf(list[p - 1].date) != day
-            h.head.visibility = if (showHead) View.VISIBLE else View.GONE
-            if (showHead) h.head.text = dayLabel(r.date)
+            val posInfo = RecentsDayGrouper.groupPosition(list, p)
+            h.headWrap.visibility = if (posInfo.isFirstInDay) View.VISIBLE else View.GONE
+            if (posInfo.isFirstInDay) {
+                h.boundDay = posInfo.day
+                bindDayPill(h.gregTv, h.hijriTv, posInfo.day)
+            }
+            val rPx = 18f * dp
+            val topR = if (posInfo.isFirstInDay) rPx else 0f
+            val botR = if (posInfo.isLastInDay) rPx else 0f
+            h.cardWrap.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(col(R.color.recents_day_card))
+                cornerRadii = floatArrayOf(topR, topR, topR, topR, botR, botR, botR, botR)
+            }
+            (h.cardWrap.layoutParams as LinearLayout.LayoutParams).bottomMargin = if (posInfo.isLastInDay) px(10) else 0
+            h.divider.visibility = if (posInfo.isLastInDay) View.GONE else View.VISIBLE
 
             val who = Lookup.cachedCaller(r.number)
             val name = who?.name ?: r.name

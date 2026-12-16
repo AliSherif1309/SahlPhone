@@ -11,4 +11,9 @@
     <color name="ripple">#33FFFFFF</color>
     <color name="danger">#E26A6A</color>
     <color name="ok">#3DBB80</color>
+    <color name="recents_day_card">#162621</color>
+    <color name="recents_day_card_stroke">#243A33</color>
+    <color name="recents_day_divider">#22362F</color>
+    <color name="recents_day_pill_bg">#1B312A</color>
+    <color name="recents_day_pill_stroke">#2C4B40</color>
 </resources>
