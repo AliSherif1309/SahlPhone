@@ -15,9 +15,11 @@ class SettingsActivity : SahlActivity() {
     private var healthBadgeTv: TextView? = null
     private var isAr: Boolean = false
     private var unionContainer: FrameLayout? = null
+    private lateinit var updates: AppUpdates
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updates = AppUpdates(this)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col(R.color.bg)) }
         root.addView(header(getString(R.string.settings), true))
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(16), px(4), px(16), px(32)) }
@@ -274,12 +276,19 @@ class SettingsActivity : SahlActivity() {
         data.addView(backupRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(4) })
 
         addDivider(data)
-        data.addView(text(getString(R.string.version, BuildConfig.VERSION_NAME), 13.5f, col(R.color.sub)).apply {
-            setPadding(px(4), px(2), px(4), px(8))
+        data.addView(text(getString(R.string.update_version, BuildConfig.VERSION_NAME), 13.5f, col(R.color.sub)).apply {
+            setPadding(px(4), px(2), px(4), px(6))
         })
-        lateinit var updateBtn: TextView
-        updateBtn = pillButton(getString(R.string.check_updates), PillStyle.PRIMARY) { checkUpdates(updateBtn) }
+        val updateBtn = pillButton(getString(R.string.check_updates), PillStyle.PRIMARY) { updates.check(true) }
         data.addView(updateBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(4) })
+        val updateStatus = text(getString(R.string.update_check_prompt), 13f, col(R.color.sub)).apply {
+            setPadding(px(4), px(2), px(4), px(6))
+        }
+        data.addView(updateStatus)
+        updates.onStatus = { updateStatus.text = it }
+        data.addView(sahlToggleRow(getString(R.string.update_auto), Updater.automatic(this)) { on ->
+            Updater.setAutomatic(this, on)
+        })
 
         addDivider(data)
         data.addView(subLabel(R.string.union))
@@ -291,12 +300,18 @@ class SettingsActivity : SahlActivity() {
 
     override fun onResume() {
         super.onResume()
+        updates.onResume()
         refreshHealthSummary()
         healthSheet?.refresh()
         unionContainer?.apply {
             removeAllViews()
             addView(SahlUnionApps.strip(this@SettingsActivity))
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        updates.onPause()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -465,23 +480,5 @@ class SettingsActivity : SahlActivity() {
                 }.start()
             }
         }
-    }
-
-    private fun checkUpdates(btn: TextView) {
-        btn.isEnabled = false; btn.alpha = 0.6f; btn.text = getString(R.string.checking)
-        Thread {
-            val r = Updater.fetchNewer()
-            runOnUiThread {
-                btn.isEnabled = true; btn.alpha = 1f; btn.text = getString(R.string.check_updates)
-                if (r == null) { toast(R.string.up_to_date); return@runOnUiThread }
-                sahlAlertDialog(
-                    title = getString(R.string.update_available, r.name),
-                    message = r.notes,
-                    positiveText = getString(R.string.install),
-                    onPositive = { Updater.downloadAndInstall(this, r) },
-                    negativeText = getString(R.string.later)
-                )
-            }
-        }.start()
     }
 }

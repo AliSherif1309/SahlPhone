@@ -35,6 +35,7 @@ class MainActivity : SahlActivity() {
     private lateinit var tabBar: LinearLayout
     private lateinit var banner: LinearLayout
     private lateinit var callBar: LinearLayout
+    private lateinit var updates: AppUpdates
     private val callListener: () -> Unit = { renderCallBar() }
     private var contacts: List<Entry> = emptyList()
     private var people: List<Person> = emptyList()
@@ -90,6 +91,8 @@ class MainActivity : SahlActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Updater.clean(this)
+        updates = AppUpdates(this)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col(R.color.bg)) }
         root.addView(header(getString(R.string.app_name), false, listOf(
             R.drawable.ic_tune to { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -122,8 +125,6 @@ class MainActivity : SahlActivity() {
         renderTabs(); show()          // keypad appears at once — it needs no data
         // Draw first, then do the background chores
         root.post {
-            Updater.dailyCheck(this)
-            Updater.checkOnStart(this)
             WeeklySummary.schedule(this)
             PrayerSilence.refreshAsync(this)
             if (!crashOpen && !granted()) askPermissions()
@@ -141,6 +142,8 @@ class MainActivity : SahlActivity() {
 
     override fun onResume() {
         super.onResume()
+        updates.onResume()
+        if (!crashOpen) updates.check(false)
         registerCallLogObserver()
         RecentsStore.listeners.add(recentsStoreListener)
         val snap = RecentsStore.snapshot()
@@ -154,6 +157,7 @@ class MainActivity : SahlActivity() {
 
     override fun onPause() {
         super.onPause()
+        updates.onPause()
         mainHandler.removeCallbacks(callLogRefreshRunnable)
         unregisterCallLogObserver()
         RecentsStore.listeners.remove(recentsStoreListener)
