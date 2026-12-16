@@ -228,4 +228,6 @@
     <string name="tap_to_call_back">Tap to call back</string>
     <string name="badge_no_answer">No Answer</string>
     <string name="badge_busy">Busy</string>
+    <string name="last_called_badge">Last called</string>
+    <string name="last_called_subtitle">Last: %1$s · %2$s</string>
 </resources>

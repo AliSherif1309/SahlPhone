@@ -228,4 +228,6 @@
     <string name="tap_to_call_back">اضغط لمعاودة الاتصال</string>
     <string name="badge_no_answer">لم يُجب</string>
     <string name="badge_busy">مشغول</string>
+    <string name="last_called_badge">آخر اتصال</string>
+    <string name="last_called_subtitle">آخر اتصال: %1$s · %2$s</string>
 </resources>

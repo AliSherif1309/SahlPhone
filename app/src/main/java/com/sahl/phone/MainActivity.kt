@@ -56,6 +56,7 @@ class MainActivity : SahlActivity() {
     private var weekExpanded = false
     private var refreshWeek: (() -> Unit)? = null
     private var refreshStopped: (() -> Unit)? = null
+    private var refreshContacts: (() -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val recentsIo = Executors.newSingleThreadExecutor()
     private val contactsIo = Executors.newSingleThreadExecutor()
@@ -117,6 +118,7 @@ class MainActivity : SahlActivity() {
             RecentsStore.seedIfEmpty(readCache())
         }
         recents = RecentsStore.snapshot()
+        ContactLastCalledCache.mergeRecents(recents)
         renderTabs(); show()          // keypad appears at once — it needs no data
         // Draw first, then do the background chores
         root.post {
@@ -339,6 +341,7 @@ class MainActivity : SahlActivity() {
         val changed = r != recents
         val visualChange = !sameRecents(r, recents) || forceEnrichRefresh
         recents = r
+        val lastCalledUpdated = ContactLastCalledCache.mergeRecents(r)
         if (missedCount(r) != renderedMissed) renderTabs()
         if (tab == 1 && recentFilter != 7) {
             if (refreshRecents != null) {
@@ -346,6 +349,9 @@ class MainActivity : SahlActivity() {
             } else {
                 show()
             }
+        }
+        if (tab == 2 && lastCalledUpdated) {
+            refreshContacts?.invoke()
         }
         if (visualChange) {
             WeeklySummary.invalidate()
@@ -359,6 +365,7 @@ class MainActivity : SahlActivity() {
             val cached = RecentsStore.seedIfEmpty(readCache())
             if (cached.isNotEmpty()) {
                 recents = cached
+                ContactLastCalledCache.mergeRecents(cached)
                 renderTabs()
                 if (tab == 0) refreshPad()
                 if (tab == 1 && recentFilter != 7) {
@@ -397,6 +404,15 @@ class MainActivity : SahlActivity() {
                 }
             }
             saveCache(mergedFull)
+
+            val lastCalledChanged = ContactLastCalledCache.refresh(app)
+            if (lastCalledChanged && recentsGen.get() == gen) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && recentsGen.get() == gen && tab == 2) {
+                        refreshContacts?.invoke()
+                    }
+                }
+            }
 
             val enriched = try { Lookup.batchEnrich(app, mergedFull) } catch (_: Exception) { false }
             if (enriched && recentsGen.get() == gen) {
@@ -441,6 +457,7 @@ class MainActivity : SahlActivity() {
         refreshRecents = null
         refreshWeek = null
         refreshStopped = null
+        refreshContacts = null
         content.removeAllViews()
         when (tab) { 0 -> keypad(); 1 -> recentsView(); else -> contactsView() }
     }
@@ -1181,9 +1198,130 @@ class MainActivity : SahlActivity() {
         try { startActivity(Intent.createChooser(i, getString(R.string.share))) } catch (e: Exception) { }
     }
 
-    private fun pickNumber(title: String, iconRes: Int, numbers: List<String>, go: (String) -> Unit) {
+    private fun isArabicLocale(): Boolean = resources.configuration.locales[0].language == "ar"
+
+    private fun pickNumber(
+        title: String,
+        iconRes: Int,
+        numbers: List<String>,
+        contactId: Long = -1L,
+        go: (String) -> Unit
+    ) {
         if (numbers.size == 1) { go(numbers[0]); return }
-        sheet(title, numbers.map { num -> Triple(iconRes, num) { go(num) } })
+        val lastCalled = ContactLastCalledCache.lookupCached(contactId, numbers)
+        val ordered = LastCalledLookup.orderNumbersWithLastCalledFirst(numbers, lastCalled)
+        val nowMs = System.currentTimeMillis()
+        val arabic = isArabicLocale()
+
+        val d = android.app.Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(col(R.color.card))
+                val r = 26f * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(px(14), px(10), px(14), px(16))
+        }
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
+        box.addView(text(title, 17f, col(R.color.text), true).apply {
+            setPadding(px(8), px(2), px(8), px(12)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (num in ordered) {
+            val isLast = lastCalled != null && LastCalledLookup.isLastCalledNumber(num, lastCalled)
+            if (isLast && lastCalled != null) {
+                val cardRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(px(14), px(13), px(14), px(13))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(col(R.color.tonal))
+                        cornerRadius = 16f * dp
+                        setStroke(px(2).coerceAtLeast(2), col(R.color.gold))
+                    }
+                    setOnClickListener { d.dismiss(); go(num) }
+                }.press(16f)
+
+                val leadBadge = FrameLayout(this).apply {
+                    background = oval(col(R.color.emerald))
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageResource(iconRes)
+                        imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
+                    }, FrameLayout.LayoutParams(px(18), px(18), Gravity.CENTER))
+                }
+                cardRow.addView(leadBadge, LinearLayout.LayoutParams(px(36), px(36)))
+
+                val info = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPaddingRelative(px(12), 0, 0, 0)
+                }
+                info.addView(text(num, 16f, col(R.color.emerald), true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                })
+
+                val metaRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val badge = text(getString(R.string.last_called_badge), 11f, 0xFF1B2A26.toInt(), true).apply {
+                    background = round(col(R.color.gold), 10f)
+                    setPadding(px(8), px(2), px(8), px(2))
+                    maxLines = 1
+                }
+                metaRow.addView(badge, LinearLayout.LayoutParams(-2, -2))
+                val recency = LastCalledLookup.formatRecency(lastCalled.dateMs, nowMs, arabic)
+                metaRow.addView(text(recency, 12f, col(R.color.sub)).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8) })
+                info.addView(metaRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4) })
+
+                cardRow.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                list.addView(cardRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
+            } else {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(px(14), px(13), px(14), px(13))
+                    setOnClickListener { d.dismiss(); go(num) }
+                }.press(16f)
+                row.addView(icon(iconRes, col(R.color.emerald), 22))
+                row.addView(text(num, 16f, col(R.color.text)).apply {
+                    setPaddingRelative(px(16), 0, 0, 0)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(2) })
+            }
+        }
+
+        val scroll = android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(list)
+        }
+        val maxListHeight = (resources.displayMetrics.heightPixels * 0.58f).toInt()
+        box.addView(scroll, LinearLayout.LayoutParams(-1, if (ordered.size > 6) maxListHeight else -2))
+
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        applySheetInsets(box, px(16))
+        d.show()
+        box.requestApplyInsets()
     }
 
     private fun openContact(p: Person) {
@@ -1193,7 +1331,7 @@ class MainActivity : SahlActivity() {
         }
         when {
             p.numbers.size == 1 -> call(p.numbers[0])
-            p.numbers.size > 1 -> pickNumber(p.name, R.drawable.ic_call, p.numbers) { call(it) }
+            p.numbers.size > 1 -> pickNumber(p.name, R.drawable.ic_call, p.numbers, p.id) { call(it) }
             else -> go(Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.getLookupUri(p.id, p.lookup)))
         }
     }
@@ -1214,12 +1352,12 @@ class MainActivity : SahlActivity() {
     private fun contactActions(p: Person) {
         val items = ArrayList<Triple<Int, String, () -> Unit>>()
         if (p.numbers.isNotEmpty()) {
-            items.add(Triple(R.drawable.ic_call, getString(R.string.call)) { pickNumber(getString(R.string.call), R.drawable.ic_call, p.numbers) { call(it) } })
-            items.add(Triple(R.drawable.ic_chat, getString(R.string.message)) { pickNumber(getString(R.string.message), R.drawable.ic_chat, p.numbers) { sms(it) } })
-            items.add(Triple(R.drawable.ic_whatsapp, getString(R.string.whatsapp)) { pickNumber(getString(R.string.whatsapp), R.drawable.ic_whatsapp, p.numbers) { whatsapp(it) } })
-            items.add(Triple(R.drawable.ic_bell, getString(R.string.remind_me)) { pickNumber(getString(R.string.remind_me), R.drawable.ic_bell, p.numbers) { remind(it, p.name) } })
+            items.add(Triple(R.drawable.ic_call, getString(R.string.call)) { pickNumber(getString(R.string.call), R.drawable.ic_call, p.numbers, p.id) { call(it) } })
+            items.add(Triple(R.drawable.ic_chat, getString(R.string.message)) { pickNumber(getString(R.string.message), R.drawable.ic_chat, p.numbers, p.id) { sms(it) } })
+            items.add(Triple(R.drawable.ic_whatsapp, getString(R.string.whatsapp)) { pickNumber(getString(R.string.whatsapp), R.drawable.ic_whatsapp, p.numbers, p.id) { whatsapp(it) } })
+            items.add(Triple(R.drawable.ic_bell, getString(R.string.remind_me)) { pickNumber(getString(R.string.remind_me), R.drawable.ic_bell, p.numbers, p.id) { remind(it, p.name) } })
             items.add(Triple(R.drawable.ic_copy, getString(R.string.copy)) {
-                pickNumber(getString(R.string.copy), R.drawable.ic_copy, p.numbers) {
+                pickNumber(getString(R.string.copy), R.drawable.ic_copy, p.numbers, p.id) {
                     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", it)); toast(R.string.copied)
                 }
             })
@@ -1326,6 +1464,7 @@ class MainActivity : SahlActivity() {
         var shown: List<Person> = emptyList()
         val adapter = PeopleAdapter { shown }
         lv.adapter = adapter
+        refreshContacts = { adapter.notifyDataSetChanged() }
 
         fun buildIndex() {
             index.removeAllViews()
@@ -1417,7 +1556,7 @@ class MainActivity : SahlActivity() {
         override fun getItemId(position: Int) = getList()[position].id
 
         inner class Holder(val head: TextView, val swipe: SwipeRow, val av: FrameLayout, val iv: ImageView, val letter: TextView,
-                           val name: TextView, val sub: TextView, val star: ImageView)
+                           val name: TextView, val lastPill: TextView, val sub: TextView, val star: ImageView)
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val list = getList()
@@ -1435,8 +1574,20 @@ class MainActivity : SahlActivity() {
                 row.addView(f)
                 val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, px(8), 0) }
                 val name = text("", 16f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+                val goldBorder = (col(R.color.gold) and 0x00FFFFFF) or 0x88000000.toInt()
+                val lastPill = text("", 11.5f, col(R.color.emerald), true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    textDirection = View.TEXT_DIRECTION_LOCALE
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    background = round(col(R.color.tonal), 10f, goldBorder)
+                    setPadding(px(8), px(2), px(8), px(2))
+                    visibility = View.GONE
+                }
                 val sub = text("", 13f, col(R.color.sub)).apply { maxLines = 1; textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START }
-                texts.addView(name); texts.addView(sub)
+                texts.addView(name)
+                texts.addView(lastPill, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(3) })
+                texts.addView(sub)
                 row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
                 val star = icon(R.drawable.ic_star, col(R.color.gold), 18)
                 row.addView(star)
@@ -1445,7 +1596,7 @@ class MainActivity : SahlActivity() {
                     R.drawable.ic_call, col(R.color.ok), { (swipe.tag as? Person)?.numbers?.firstOrNull()?.let { call(it) } },
                     R.drawable.ic_chat, col(R.color.emerald), { (swipe.tag as? Person)?.numbers?.firstOrNull()?.let { sms(it) } })
                 outer.addView(head); outer.addView(swipe)
-                h = Holder(head, swipe, f, iv, letter, name, sub, star)
+                h = Holder(head, swipe, f, iv, letter, name, lastPill, sub, star)
                 outer.tag = h
             } else { outer = convertView as LinearLayout; h = reuse }
 
@@ -1460,9 +1611,22 @@ class MainActivity : SahlActivity() {
             h.name.text = p.name
             val words = if (contactQuery.isNotBlank()) Norm.text(contactQuery).split(' ').filter { it.isNotBlank() } else emptyList()
             val reason = if (words.isNotEmpty()) p.matchReason(words, this@MainActivity) else null
-            h.sub.text = reason ?: (p.numbers.firstOrNull() ?: "")
-            h.sub.setTextColor(if (reason != null) col(R.color.emerald) else col(R.color.sub))
-            h.sub.visibility = if (h.sub.text.isEmpty()) View.GONE else View.VISIBLE
+            val lastCalled = if (reason == null) ContactLastCalledCache.lookupCached(p.id, p.numbers) else null
+            if (lastCalled != null) {
+                val recency = LastCalledLookup.formatRecency(lastCalled.dateMs, System.currentTimeMillis(), isArabicLocale())
+                h.lastPill.text = getString(
+                    R.string.last_called_subtitle,
+                    LastCalledLookup.isolateLtrNumber(lastCalled.contactNumber),
+                    recency
+                )
+                h.lastPill.visibility = View.VISIBLE
+                h.sub.visibility = View.GONE
+            } else {
+                h.lastPill.visibility = View.GONE
+                h.sub.text = reason ?: (p.numbers.firstOrNull() ?: "")
+                h.sub.setTextColor(if (reason != null) col(R.color.emerald) else col(R.color.sub))
+                h.sub.visibility = if (h.sub.text.isEmpty()) View.GONE else View.VISIBLE
+            }
             h.star.visibility = if (p.starred) View.VISIBLE else View.GONE
             Thumbs.load(this@MainActivity, p.photo, h.iv, h.letter)
             return outer
