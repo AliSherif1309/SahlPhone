@@ -30,8 +30,8 @@ class SettingsActivity : SahlActivity() {
         val ar = resources.configuration.locales[0].language == "ar"
         isAr = ar
 
-        fun addToggle(parent: LinearLayout, labelRes: Int, key: String, def: Boolean, enabled: Boolean = true) {
-            parent.addView(sahlToggleRow(getString(labelRes), p.getBoolean(key, def), enabled = enabled) { on ->
+        fun addToggle(parent: LinearLayout, labelRes: Int, key: String, def: Boolean, enabled: Boolean = true, subtitleRes: Int? = null) {
+            parent.addView(sahlToggleRow(getString(labelRes), p.getBoolean(key, def), subtitle = subtitleRes?.let(::getString), enabled = enabled) { on ->
                 p.edit().putBoolean(key, on).apply()
             })
         }
@@ -195,6 +195,13 @@ class SettingsActivity : SahlActivity() {
         addToggle(smart, R.string.prayer_callback_setting, "prayer_callback", true)
         addToggle(smart, R.string.call_when_free_setting, "call_when_free", true)
         addToggle(smart, R.string.weekly_setting, "weekly_summary", true)
+        addToggle(
+            smart,
+            R.string.recents_summary_bar_setting,
+            RecentsSummaryBarPolicy.PREF_KEY,
+            RecentsSummaryBarPolicy.DEFAULT_ENABLED,
+            subtitleRes = R.string.recents_summary_bar_desc
+        )
 
         addDivider(smart)
         smart.addView(subLabel(R.string.quick_replies))
