@@ -244,4 +244,11 @@
     <string name="badge_busy">مشغول</string>
     <string name="last_called_badge">آخر اتصال</string>
     <string name="last_called_subtitle">آخر اتصال: %1$s · %2$s</string>
+    <string name="recents_calendar">تقويم المكالمات</string>
+    <string name="clear_date_filter">عرض كل الأيام</string>
+    <string name="jump_to_day">الانتقال لليوم</string>
+    <string name="filter_by_day">تصفية هذا اليوم</string>
+    <string name="calls_on_day">%1$d مكالمة في هذا اليوم</string>
+    <string name="one_call_on_day">مكالمة واحدة في هذا اليوم</string>
+    <string name="no_calls_on_day">لا توجد مكالمات في هذا اليوم</string>
 </resources>
