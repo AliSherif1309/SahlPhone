@@ -251,4 +251,17 @@
     <string name="calls_on_day">%1$d calls on this day</string>
     <string name="one_call_on_day">1 call on this day</string>
     <string name="no_calls_on_day">No calls on this day</string>
+    <string name="stat_total_calls">Total</string>
+    <string name="stat_last_call">Last call</string>
+    <string name="stat_missed_calls">Missed</string>
+    <string name="quick_reply_chip_on_way">On my way</string>
+    <string name="quick_reply_chip_shortly">Call you shortly</string>
+    <string name="quick_reply_chip_meeting">In a meeting</string>
+    <string name="quick_remind_15m">15m</string>
+    <string name="quick_remind_30m">30m</string>
+    <string name="quick_remind_1h">1h</string>
+    <string name="audio_route_phone">Phone</string>
+    <string name="last_interaction">Last interaction</string>
+    <string name="last_interaction_summary">%1$s · %2$s</string>
+    <string name="tap_to_edit_note">Tap to add note</string>
 </resources>

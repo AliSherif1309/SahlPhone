@@ -22,6 +22,7 @@ import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -31,6 +32,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -57,15 +59,14 @@ class InCallActivity : SahlActivity() {
     )
 
     private lateinit var root: LinearLayout
+    private lateinit var topHeader: LinearLayout
     private lateinit var nameTv: TextView
     private lateinit var numberTv: TextView
     private lateinit var statusTv: TextView
     private lateinit var simBadgeTv: TextView
-    private lateinit var infoCard: LinearLayout
-    private lateinit var factsTv: TextView
-    private lateinit var notePreviewTv: TextView
-    private lateinit var prayerTv: TextView
+    private lateinit var warnCard: LinearLayout
     private lateinit var warnTv: TextView
+    private lateinit var prayerTv: TextView
     private lateinit var heldTv: TextView
     private lateinit var btRecoveryTv: TextView
     private lateinit var extraRow: LinearLayout
@@ -73,6 +74,7 @@ class InCallActivity : SahlActivity() {
     private lateinit var avatarImg: ImageView
     private lateinit var avatarBox: FrameLayout
     private lateinit var ringBox: LinearLayout
+    private lateinit var ringExtraRow: LinearLayout
     private lateinit var tapRingBox: LinearLayout
     private lateinit var slideRingView: SlideToAnswerView
     private lateinit var activeBox: LinearLayout
@@ -80,7 +82,32 @@ class InCallActivity : SahlActivity() {
     private lateinit var dtmfTv: TextView
     private lateinit var notePanel: LinearLayout
     private lateinit var noteEdit: EditText
-    private lateinit var topScroll: ScrollView
+    private lateinit var middleScroll: ScrollView
+    private lateinit var middleContent: LinearLayout
+
+    // Incoming middle cards
+    private lateinit var incomingMiddleBox: LinearLayout
+    private lateinit var incomingStatsCard: LinearLayout
+    private lateinit var statTotalValTv: TextView
+    private lateinit var statLastValTv: TextView
+    private lateinit var statMissedValTv: TextView
+    private lateinit var incomingQuickCard: LinearLayout
+    private lateinit var quickReplyScroll: HorizontalScrollView
+    private lateinit var quickRemindRow: LinearLayout
+
+    // Active middle cards
+    private lateinit var activeMiddleBox: LinearLayout
+    private lateinit var activeAudioCard: LinearLayout
+    private lateinit var waveformView: CallWaveformView
+    private lateinit var audioRouteRow: LinearLayout
+    private lateinit var routePhonePill: LinearLayout
+    private lateinit var routeSpeakerPill: LinearLayout
+    private lateinit var routeBtPill: LinearLayout
+    private lateinit var routeBtLabelTv: TextView
+    private lateinit var lastInteractionCard: LinearLayout
+    private lateinit var lastInteractionSummaryTv: TextView
+    private lateinit var lastInteractionNoteRow: LinearLayout
+    private lateinit var lastInteractionNoteTv: TextView
 
     private val tiles = HashMap<String, GridTile>()
     private val secondaryPills = HashMap<String, View>()
@@ -95,6 +122,9 @@ class InCallActivity : SahlActivity() {
     private var noteOpen = false
     private var imeVisible = false
     private var currentWarnDanger = false
+    private var latestCallerFacts: CallerFacts? = null
+    private var latestCallerNote: String? = null
+    private var lastAppliedPlan: CallScreenLayoutPlan? = null
     private var previewMode = false
     private var previewRinging = false
     private var previewMuted = false
@@ -150,38 +180,39 @@ class InCallActivity : SahlActivity() {
             root.addView(buildPreviewBar(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
         }
 
-        // Scrollable upper identity section with weight=1 so bottom call controls and End button never clip.
-        val topContent = LinearLayout(this).apply {
+        // Pinned top caller header so bottom controls never shift or clip.
+        topHeader = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, px(8))
+            setPadding(0, 0, 0, px(6))
         }
 
         // Top badges (Prayer silence / Held call)
         prayerTv = glassPill(getString(R.string.silenced_prayer), 0x33D4AF37, col(R.color.w_gold), col(R.color.w_gold)).apply {
             visibility = View.GONE
         }
-        topContent.addView(prayerTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(6) })
+        topHeader.addView(prayerTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(4) })
 
         heldTv = glassPill("", glassFill, glassStroke, white).apply { visibility = View.GONE }
-        topContent.addView(heldTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(6) })
+        topHeader.addView(heldTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(4) })
 
         btRecoveryTv = glassPill(getString(R.string.bt_reconnecting), 0x33D4AF37, col(R.color.w_gold), col(R.color.w_gold)).apply {
             visibility = View.GONE
         }
-        topContent.addView(btRecoveryTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(6) })
+        topHeader.addView(btRecoveryTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(4) })
 
         // Caller identity section
         val (f, iv, letter) = avatar(88)
         avatarBox = f; avatarImg = iv; avatarLetter = letter
-        topContent.addView(f, LinearLayout.LayoutParams(px(88), px(88)).apply { topMargin = px(2) })
+        topHeader.addView(f, LinearLayout.LayoutParams(px(88), px(88)).apply { topMargin = px(2) })
 
         nameTv = text("", 24f, white, true).apply {
             gravity = Gravity.CENTER
-            setPadding(px(8), px(10), px(8), 0)
+            setPadding(px(8), px(8), px(8), 0)
             setLineSpacing(0f, 0.96f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(15, 24, 1, TypedValue.COMPLEX_UNIT_SP)
         }
         numberTv = text("", 14.5f, soft).apply {
             gravity = Gravity.CENTER
@@ -192,7 +223,8 @@ class InCallActivity : SahlActivity() {
         }
         statusTv = text("", 15.5f, col(R.color.w_gold), true).apply {
             gravity = Gravity.CENTER
-            setPadding(0, px(4), 0, 0)
+            setPadding(0, px(3), 0, 0)
+            maxLines = 1
         }
         simBadgeTv = text("", 12f, col(R.color.w_gold), true).apply {
             gravity = Gravity.CENTER
@@ -207,61 +239,62 @@ class InCallActivity : SahlActivity() {
             visibility = View.GONE
         }
 
-        topContent.addView(nameTv, LinearLayout.LayoutParams(-1, -2))
-        topContent.addView(numberTv)
-        topContent.addView(statusTv)
-        topContent.addView(simBadgeTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(6) })
+        topHeader.addView(nameTv, LinearLayout.LayoutParams(-1, -2))
+        topHeader.addView(numberTv)
+        topHeader.addView(statusTv)
+        topHeader.addView(simBadgeTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(5) })
+        root.addView(topHeader, LinearLayout.LayoutParams(-1, -2))
 
-        // Compact tonal card for caller facts, warnings, and saved note preview
-        infoCard = LinearLayout(this).apply {
+        // Flexible middle container between pinned header and pinned bottom controls.
+        middleContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = round(cardFill, 18f, cardStroke)
-            setPadding(px(14), px(8), px(14), px(8))
+            setPadding(0, px(4), 0, px(6))
+        }
+
+        warnCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = round(cardFill, 16f, cardStroke)
+            setPadding(px(12), px(6), px(12), px(6))
             visibility = View.GONE
         }
         warnTv = text("", 12.5f, white, true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(px(10), px(4), px(10), px(4))
+            setPadding(px(10), px(3), px(10), px(3))
             visibility = View.GONE
         }
-        factsTv = text("", 13f, soft).apply {
-            gravity = Gravity.CENTER
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            visibility = View.GONE
-        }
-        notePreviewTv = text("", 13f, white).apply {
-            gravity = Gravity.CENTER
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            background = round(0x22FFFFFF, 12f)
-            setPadding(px(10), px(5), px(10), px(5))
-            visibility = View.GONE
-            setOnClickListener { toggleNotePanel(true) }
-        }.press(12f)
-        infoCard.addView(warnTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(4) })
-        infoCard.addView(factsTv, LinearLayout.LayoutParams(-1, -2))
-        infoCard.addView(notePreviewTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(5) })
-        topContent.addView(infoCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        warnCard.addView(warnTv, LinearLayout.LayoutParams(-2, -2))
+        middleContent.addView(warnCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(6) })
+
+        incomingMiddleBox = buildIncomingMiddleBox()
+        middleContent.addView(incomingMiddleBox, LinearLayout.LayoutParams(-1, -2))
+
+        activeMiddleBox = buildActiveMiddleBox()
+        middleContent.addView(activeMiddleBox, LinearLayout.LayoutParams(-1, -2))
 
         // Collapsible inline in-call notes panel
         notePanel = buildNotePanel()
-        topContent.addView(notePanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        middleContent.addView(notePanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
 
         // Polished DTMF keypad surface (hidden until requested)
         padBox = buildKeypadSurface()
-        topContent.addView(padBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        middleContent.addView(padBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
 
-        topScroll = ScrollView(this).apply {
+        middleScroll = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(topContent, FrameLayout.LayoutParams(-1, -2))
+            addView(middleContent, FrameLayout.LayoutParams(-1, -2))
+            addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                if ((bottom - top) != (oldBottom - oldTop)) {
+                    post { syncResponsiveLayout() }
+                }
+            }
         }
-        root.addView(topScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(middleScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // Active-call controls: balanced 3x2 grid + contextual secondary pill bar + End button
         activeBox = LinearLayout(this).apply {
@@ -374,11 +407,11 @@ class InCallActivity : SahlActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        val extra = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        extra.addView(smallAction(R.drawable.ic_chat, R.string.reply) {
+        ringExtraRow = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        ringExtraRow.addView(smallAction(R.drawable.ic_chat, R.string.reply) {
             if (previewMode) openPreviewQuickReplies() else replyAndDecline()
         })
-        extra.addView(smallAction(R.drawable.ic_bell, R.string.remind_me) {
+        ringExtraRow.addView(smallAction(R.drawable.ic_bell, R.string.remind_me) {
             if (previewMode) {
                 android.widget.Toast.makeText(
                     this,
@@ -389,7 +422,7 @@ class InCallActivity : SahlActivity() {
                 remindAndDecline()
             }
         })
-        ringBox.addView(extra, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(24) })
+        ringBox.addView(ringExtraRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(16) })
 
         tapRingBox = LinearLayout(this).apply { gravity = Gravity.CENTER }
         tapRingBox.addView(
@@ -783,14 +816,7 @@ class InCallActivity : SahlActivity() {
 
     /** Compact layout when DTMF keypad, inline notes, or soft keyboard is open so nothing clips. */
     private fun syncCompactMode() {
-        val padVisible = padBox.visibility == View.VISIBLE
-        val compact = padVisible || noteOpen || imeVisible
-        avatarBox.visibility = if (compact) View.GONE else View.VISIBLE
-        if (padVisible || noteOpen) {
-            infoCard.visibility = View.GONE
-        } else {
-            refreshInfoCardVisibility()
-        }
+        syncResponsiveLayout(force = true)
         val isRinging = if (previewMode) previewRinging else CallManager.primary()?.st() == Call.STATE_RINGING
         activeBox.visibility = when {
             isRinging -> View.GONE
@@ -799,12 +825,69 @@ class InCallActivity : SahlActivity() {
         }
     }
 
-    private fun refreshInfoCardVisibility() {
-        val hasContent = warnTv.visibility == View.VISIBLE ||
-            factsTv.visibility == View.VISIBLE ||
-            notePreviewTv.visibility == View.VISIBLE
+    private fun refreshWarnVisibility() {
         val hidden = padBox.visibility == View.VISIBLE || noteOpen
-        infoCard.visibility = if (hasContent && !hidden) View.VISIBLE else View.GONE
+        warnCard.visibility = if (warnTv.visibility == View.VISIBLE && !hidden) View.VISIBLE else View.GONE
+    }
+
+    private fun syncResponsiveLayout(force: Boolean = false) {
+        val padOrNote = padBox.visibility == View.VISIBLE || noteOpen
+        val isRinging = if (previewMode) previewRinging else CallManager.primary()?.st() == Call.STATE_RINGING
+        val middleHeightDp = if (::middleScroll.isInitialized && middleScroll.height > 0) {
+            middleScroll.height / resources.displayMetrics.density
+        } else {
+            240f
+        }
+        val plan = CallScreenLayoutPolicy.compute(
+            middleHeightDp = middleHeightDp,
+            fontScale = resources.configuration.fontScale,
+            isRinging = isRinging,
+            padOrNoteOpen = padOrNote,
+            imeVisible = imeVisible
+        )
+        if (!force && plan == lastAppliedPlan) return
+        lastAppliedPlan = plan
+        applyLayoutPlan(plan)
+    }
+
+    private fun applyLayoutPlan(plan: CallScreenLayoutPlan) {
+        avatarBox.visibility = if (plan.showAvatar) View.VISIBLE else View.GONE
+        if (plan.showAvatar) {
+            val sizePx = px(plan.avatarSizeDp)
+            val lp = avatarBox.layoutParams
+            if (lp != null && (lp.width != sizePx || lp.height != sizePx)) {
+                lp.width = sizePx
+                lp.height = sizePx
+                avatarBox.layoutParams = lp
+            }
+        }
+        refreshWarnVisibility()
+
+        val hPad = px(plan.cardPaddingHorizontalDp)
+        val vPad = px(plan.cardPaddingVerticalDp)
+        val gap = px(plan.cardGapDp)
+
+        incomingStatsCard.setPadding(hPad, vPad, hPad, vPad)
+        (incomingStatsCard.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = gap
+        incomingQuickCard.setPadding(hPad, vPad, hPad, vPad)
+        activeAudioCard.setPadding(hPad, vPad, hPad, vPad)
+        (activeAudioCard.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = gap
+        lastInteractionCard.setPadding(hPad, vPad, hPad, vPad)
+
+        (ringExtraRow.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = px(plan.ringActionBottomMarginDp)
+
+        incomingMiddleBox.visibility = if (plan.showIncomingStats || plan.showIncomingQuickReplies) View.VISIBLE else View.GONE
+        incomingStatsCard.visibility = if (plan.showIncomingStats) View.VISIBLE else View.GONE
+        incomingQuickCard.visibility = if (plan.showIncomingQuickReplies) View.VISIBLE else View.GONE
+        quickRemindRow.visibility = if (plan.showIncomingQuickReminders) View.VISIBLE else View.GONE
+
+        activeMiddleBox.visibility = if (plan.showAudioRouteBar || plan.showLastInteractionSummary) View.VISIBLE else View.GONE
+        activeAudioCard.visibility = if (plan.showWaveform || plan.showAudioRouteBar) View.VISIBLE else View.GONE
+        waveformView.visibility = if (plan.showWaveform) View.VISIBLE else View.GONE
+        audioRouteRow.visibility = if (plan.showAudioRouteBar) View.VISIBLE else View.GONE
+        lastInteractionCard.visibility = if (plan.showLastInteractionSummary) View.VISIBLE else View.GONE
+        lastInteractionNoteRow.visibility = if (plan.showLastInteractionNote) View.VISIBLE else View.GONE
+        updateWaveformState()
     }
 
     private fun showPad(on: Boolean) {
@@ -866,12 +949,8 @@ class InCallActivity : SahlActivity() {
         if (previewMode) {
             val txt = noteEdit.text.toString().trim()
             previewNoteText = txt
-            if (txt.isNotEmpty()) {
-                notePreviewTv.text = txt
-                notePreviewTv.visibility = View.VISIBLE
-            } else {
-                notePreviewTv.visibility = View.GONE
-            }
+            latestCallerNote = txt.ifBlank { null }
+            updateMiddleCards()
             if (copy && txt.isNotEmpty()) {
                 getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("note", txt))
@@ -895,12 +974,8 @@ class InCallActivity : SahlActivity() {
         val callTime = call.details.connectTimeMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
         val txt = noteEdit.text.toString().trim()
         CallNotes.set(this, num, callTime, txt)
-        if (txt.isNotEmpty()) {
-            notePreviewTv.text = txt
-            notePreviewTv.visibility = View.VISIBLE
-        } else {
-            notePreviewTv.visibility = View.GONE
-        }
+        latestCallerNote = txt.ifBlank { null }
+        updateMiddleCards()
         if (copy && txt.isNotEmpty()) {
             getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("note", txt))
@@ -1239,15 +1314,19 @@ class InCallActivity : SahlActivity() {
         warnTv.background = round(0x26D4AF37, 12f)
         warnTv.setTextColor(col(R.color.w_gold))
         warnTv.visibility = View.VISIBLE
-        factsTv.text = if (rtl) "١٢ مكالمة · آخر مكالمة أمس" else "12 calls · Last call yesterday"
-        factsTv.visibility = View.VISIBLE
-        if (previewNoteText.isNotBlank()) {
-            notePreviewTv.text = previewNoteText
-            notePreviewTv.visibility = View.VISIBLE
-        } else {
-            notePreviewTv.visibility = View.GONE
-        }
-        infoCard.background = round(cardFill, 18f, cardStroke)
+        warnCard.background = round(cardFill, 16f, cardStroke)
+
+        latestCallerFacts = CallerFacts(
+            count = 12,
+            last = System.currentTimeMillis() - 86_400_000L,
+            note = previewNoteText.ifBlank { null },
+            starred = false,
+            lastDurationSec = 135L,
+            lastType = android.provider.CallLog.Calls.INCOMING_TYPE,
+            missedCount = 2
+        )
+        latestCallerNote = previewNoteText.ifBlank { null }
+        updateMiddleCards()
 
         previewToggleTv?.text = if (previewRinging) {
             if (rtl) "وضع: مكالمة نشطة" else "Switch: Active Call"
@@ -1278,13 +1357,15 @@ class InCallActivity : SahlActivity() {
         )
         setTileState("pad", padBox.visibility == View.VISIBLE)
         setTileState("hold", previewHeld)
-        setTileState("note", noteOpen || notePreviewTv.visibility == View.VISIBLE)
+        setTileState("note", noteOpen || !latestCallerNote.isNullOrBlank())
         setTileState("replies", false)
 
         secondaryPills["bt_reconnect"]?.visibility = if (!previewRinging && previewAudioRoute != 2) View.VISIBLE else View.GONE
         secondaryPills["swap"]?.visibility = View.GONE
         secondaryPills["merge"]?.visibility = View.GONE
 
+        updateAudioRouteRow()
+        updateWaveformState()
         syncCompactMode()
         renderPreviewStatus()
     }
@@ -1413,8 +1494,12 @@ class InCallActivity : SahlActivity() {
         )
         setTileState("pad", padBox.visibility == View.VISIBLE)
         setTileState("hold", st == Call.STATE_HOLDING)
-        setTileState("note", noteOpen || notePreviewTv.visibility == View.VISIBLE)
+        setTileState("note", noteOpen || !latestCallerNote.isNullOrBlank())
         setTileState("replies", false)
+
+        updateAudioRouteRow()
+        updateWaveformState()
+        syncCompactMode()
 
         // Two calls: show who is on hold, enable swap/merge pills; 1-tap BT reconnect when BT is available
         val others = CallManager.calls.filter { it !== call && it.st() != Call.STATE_DISCONNECTED }
@@ -1441,45 +1526,42 @@ class InCallActivity : SahlActivity() {
 
     /** Smart caller info: how often you talk, last call, and the contact's note. */
     private fun loadFacts(num: String) {
-        factsTv.text = ""
-        factsTv.visibility = View.GONE
-        notePreviewTv.visibility = View.GONE
+        latestCallerFacts = null
+        latestCallerNote = null
         warnTv.visibility = View.GONE
         currentWarnDanger = false
-        infoCard.background = round(cardFill, 18f, cardStroke)
-        refreshInfoCardVisibility()
+        warnCard.background = round(cardFill, 16f, cardStroke)
+        refreshWarnVisibility()
+        updateMiddleCards()
 
         if (num.isBlank()) {
             warnTv.text = getString(R.string.warn_hidden)
             warnTv.background = round(0xCCB3261E.toInt(), 12f)
             warnTv.visibility = View.VISIBLE
             currentWarnDanger = true
-            infoCard.background = round(cardFill, 18f, col(R.color.danger))
-            refreshInfoCardVisibility()
+            warnCard.background = round(cardFill, 16f, col(R.color.danger))
+            refreshWarnVisibility()
             return
         }
         Thread {
             val f = Facts.of(this, num)
+            val latestNote = CallNotes.latestForNumber(this, num) ?: f.note
             val warn = try { Warning.of(this, num, Lookup.caller(this, num).name, f) } catch (e: Exception) { null }
             runOnUiThread {
                 if (shownNumber != num) return@runOnUiThread
+                latestCallerFacts = f
+                latestCallerNote = latestNote
                 if (warn != null) {
                     warnTv.text = warn.first
                     currentWarnDanger = warn.second
                     warnTv.background = round(if (warn.second) 0xCCB3261E.toInt() else 0x26D4AF37, 12f)
                     warnTv.setTextColor(if (warn.second) white else col(R.color.w_gold))
                     warnTv.visibility = View.VISIBLE
-                    infoCard.background = round(cardFill, 18f, if (warn.second) col(R.color.danger) else cardStroke)
+                    warnCard.background = round(cardFill, 16f, if (warn.second) col(R.color.danger) else cardStroke)
                 }
-                factsTv.text = if (f.count == 0) getString(R.string.first_call)
-                else getString(R.string.call_facts, f.count, relDay(f.last))
-                factsTv.visibility = View.VISIBLE
-                val note = f.note
-                if (!note.isNullOrBlank()) {
-                    notePreviewTv.text = note
-                    notePreviewTv.visibility = View.VISIBLE
-                }
-                refreshInfoCardVisibility()
+                refreshWarnVisibility()
+                updateMiddleCards()
+                setTileState("note", noteOpen || !latestCallerNote.isNullOrBlank())
             }
         }.start()
     }
@@ -1518,6 +1600,526 @@ class InCallActivity : SahlActivity() {
             }
             Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> getString(R.string.ended)
             else -> ""
+        }
+    }
+
+    // ---------- Incoming & Active middle cards ----------
+
+    private fun buildIncomingMiddleBox(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+        }
+
+        // 3-column balanced stats bar: Total calls | Last call & duration | Missed calls
+        incomingStatsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(cardFill, 18f, cardStroke)
+            setPadding(px(14), px(10), px(14), px(10))
+        }
+        statTotalValTv = text("0", 15f, white, true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val statTotalLblTv = text(getString(R.string.stat_total_calls), 11f, soft).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statLastValTv = text("—", 13.5f, col(R.color.w_gold), true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val statLastLblTv = text(getString(R.string.stat_last_call), 11f, soft).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statMissedValTv = text("0", 15f, white, true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val statMissedLblTv = text(getString(R.string.stat_missed_calls), 11f, soft).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+
+        incomingStatsCard.addView(statColumn(statTotalValTv, statTotalLblTv), LinearLayout.LayoutParams(0, -2, 1f))
+        incomingStatsCard.addView(statDivider())
+        incomingStatsCard.addView(statColumn(statLastValTv, statLastLblTv), LinearLayout.LayoutParams(0, -2, 1.45f))
+        incomingStatsCard.addView(statDivider())
+        incomingStatsCard.addView(statColumn(statMissedValTv, statMissedLblTv), LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(incomingStatsCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
+
+        // Quick Reply & Quick Remind card
+        incomingQuickCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = round(cardFill, 18f, cardStroke)
+            setPadding(px(14), px(10), px(14), px(10))
+        }
+
+        val replyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val replies = listOf(
+            getString(R.string.quick_reply_chip_on_way),
+            getString(R.string.quick_reply_chip_shortly),
+            getString(R.string.quick_reply_chip_meeting)
+        )
+        replies.forEachIndexed { idx, msg ->
+            replyRow.addView(
+                quickChip(msg, goldAccent = false) { sendQuickReplyAndDecline(msg) },
+                LinearLayout.LayoutParams(-2, -2).apply {
+                    if (idx < replies.lastIndex) marginEnd = px(6)
+                }
+            )
+        }
+        quickReplyScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(replyRow, FrameLayout.LayoutParams(-2, -2))
+        }
+        incomingQuickCard.addView(quickReplyScroll, LinearLayout.LayoutParams(-1, -2))
+
+        quickRemindRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(7), 0, 0)
+        }
+        val reminds = listOf(
+            getString(R.string.quick_remind_15m) to 15,
+            getString(R.string.quick_remind_30m) to 30,
+            getString(R.string.quick_remind_1h) to 60
+        )
+        reminds.forEachIndexed { idx, (label, mins) ->
+            quickRemindRow.addView(
+                quickChip(label, goldAccent = true, iconRes = R.drawable.ic_bell) {
+                    scheduleQuickRemindAndDecline(mins)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (idx < reminds.lastIndex) marginEnd = px(6)
+                }
+            )
+        }
+        incomingQuickCard.addView(quickRemindRow, LinearLayout.LayoutParams(-1, -2))
+        box.addView(incomingQuickCard, LinearLayout.LayoutParams(-1, -2))
+        return box
+    }
+
+    private fun statColumn(valTv: TextView, lblTv: TextView) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(px(4), 0, px(4), 0)
+        addView(valTv, LinearLayout.LayoutParams(-1, -2))
+        addView(lblTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2) })
+    }
+
+    private fun statDivider() = View(this).apply {
+        setBackgroundColor(glassStroke)
+        layoutParams = LinearLayout.LayoutParams(px(1), px(26)).apply {
+            setMargins(px(2), 0, px(2), 0)
+        }
+    }
+
+    private fun quickChip(
+        label: String,
+        goldAccent: Boolean,
+        iconRes: Int? = null,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val fill = if (goldAccent) 0x26D4AF37 else glassFill
+        val stroke = if (goldAccent) col(R.color.w_gold) else glassStroke
+        val textColor = if (goldAccent) col(R.color.w_gold) else white
+        val bg = round(fill, 16f, stroke)
+        val mask = round(0xFF000000.toInt(), 16f)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), bg, mask)
+            setPadding(px(11), px(6), px(11), px(6))
+            if (iconRes != null) {
+                addView(icon(iconRes, textColor, 13), LinearLayout.LayoutParams(px(13), px(13)).apply {
+                    marginEnd = px(5)
+                })
+            }
+            addView(text(label, 12.5f, textColor, true).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onClick()
+            }
+        }
+    }
+
+    private fun buildActiveMiddleBox(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+        }
+
+        // Waveform + 1-tap Audio Route Switcher
+        activeAudioCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = round(cardFill, 18f, cardStroke)
+            setPadding(px(14), px(10), px(14), px(10))
+        }
+        waveformView = CallWaveformView(this)
+        activeAudioCard.addView(waveformView, LinearLayout.LayoutParams(-1, px(26)).apply { bottomMargin = px(8) })
+
+        audioRouteRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        routePhonePill = audioRoutePill(R.string.audio_route_phone, R.drawable.ic_call) {
+            selectAudioRoute(CallAudioRouteTab.PHONE)
+        }
+        routeSpeakerPill = audioRoutePill(R.string.speaker, R.drawable.ic_volume) {
+            selectAudioRoute(CallAudioRouteTab.SPEAKER)
+        }
+        val (btPill, btLbl) = audioRoutePillWithLabel(getString(R.string.bluetooth), R.drawable.ic_bluetooth) {
+            selectAudioRoute(CallAudioRouteTab.BLUETOOTH)
+        }
+        routeBtPill = btPill
+        routeBtLabelTv = btLbl
+
+        audioRouteRow.addView(routePhonePill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(6) })
+        audioRouteRow.addView(routeSpeakerPill, LinearLayout.LayoutParams(0, -2, 1f))
+        audioRouteRow.addView(routeBtPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = px(6) })
+        activeAudioCard.addView(audioRouteRow, LinearLayout.LayoutParams(-1, -2))
+        box.addView(activeAudioCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
+
+        // Compact "Last interaction" card (capped to 2 single-line ellipsized rows)
+        lastInteractionCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(cardFill, 18f, cardStroke)
+            setPadding(px(14), px(9), px(14), px(9))
+        }
+        lastInteractionSummaryTv = text("", 12.5f, soft, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        lastInteractionCard.addView(lastInteractionSummaryTv, LinearLayout.LayoutParams(-1, -2))
+
+        lastInteractionNoteRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = round(0x22FFFFFF, 12f)
+            setPadding(px(9), px(5), px(9), px(5))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleNotePanel(true) }
+        }
+        lastInteractionNoteRow.addView(
+            icon(R.drawable.ic_note, col(R.color.w_gold), 14),
+            LinearLayout.LayoutParams(px(14), px(14)).apply { marginEnd = px(6) }
+        )
+        lastInteractionNoteTv = text("", 12.5f, white).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        lastInteractionNoteRow.addView(lastInteractionNoteTv, LinearLayout.LayoutParams(0, -2, 1f))
+        lastInteractionCard.addView(
+            lastInteractionNoteRow,
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) }
+        )
+        box.addView(lastInteractionCard, LinearLayout.LayoutParams(-1, -2))
+        return box
+    }
+
+    private fun audioRoutePill(labelRes: Int, iconRes: Int, onClick: () -> Unit): LinearLayout {
+        return audioRoutePillWithLabel(getString(labelRes), iconRes, onClick).first
+    }
+
+    private fun audioRoutePillWithLabel(
+        label: String,
+        iconRes: Int,
+        onClick: () -> Unit
+    ): Pair<LinearLayout, TextView> {
+        val iv = icon(iconRes, white, 15)
+        val tv = text(label, 12f, white, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPaddingRelative(px(5), 0, 0, 0)
+        }
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = round(glassFill, 14f, glassStroke)
+            setPadding(px(8), px(7), px(8), px(7))
+            addView(iv, LinearLayout.LayoutParams(px(15), px(15)))
+            addView(tv)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onClick()
+            }
+        }
+        return pill to tv
+    }
+
+    private fun styleAudioRoutePill(pill: LinearLayout, active: Boolean) {
+        val fill = if (active) white else glassFill
+        val stroke = if (active) col(R.color.w_gold) else glassStroke
+        val contentColor = if (active) col(R.color.w_right) else white
+        val bg = round(fill, 14f, stroke)
+        val mask = round(0xFF000000.toInt(), 14f)
+        pill.background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), bg, mask)
+        (pill.getChildAt(0) as? ImageView)?.imageTintList = ColorStateList.valueOf(contentColor)
+        (pill.getChildAt(1) as? TextView)?.setTextColor(contentColor)
+    }
+
+    private fun updateAudioRouteRow() {
+        val state = if (previewMode) {
+            CallScreenLayoutPolicy.computeAudioRouteState(
+                isSpeaker = previewAudioRoute == 1,
+                isBluetooth = previewAudioRoute == 2,
+                hasBluetooth = true,
+                btDeviceName = if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
+            )
+        } else {
+            val btName = if (CallManager.hasBluetooth()) {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    CallManager.availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+                        ?.endpointName?.toString()?.takeIf { it.isNotBlank() }
+                } else {
+                    val a = CallManager.audio
+                    if (a != null && Build.VERSION.SDK_INT >= 28) {
+                        try { bluetoothDeviceName(a.activeBluetoothDevice) } catch (_: SecurityException) { null }
+                    } else null
+                }
+            } else null
+            CallScreenLayoutPolicy.computeAudioRouteState(
+                isSpeaker = CallManager.isSpeaker(),
+                isBluetooth = CallManager.isBluetooth(),
+                hasBluetooth = CallManager.hasBluetooth(),
+                btDeviceName = btName
+            )
+        }
+
+        styleAudioRoutePill(routePhonePill, state.activeTab == CallAudioRouteTab.PHONE)
+        styleAudioRoutePill(routeSpeakerPill, state.activeTab == CallAudioRouteTab.SPEAKER)
+        routeBtPill.visibility = if (state.showBluetooth) View.VISIBLE else View.GONE
+        if (state.showBluetooth) {
+            routeBtLabelTv.text = state.bluetoothLabel ?: getString(R.string.bluetooth)
+            styleAudioRoutePill(routeBtPill, state.activeTab == CallAudioRouteTab.BLUETOOTH)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun selectAudioRoute(tab: CallAudioRouteTab) {
+        if (previewMode) {
+            previewAudioRoute = when (tab) {
+                CallAudioRouteTab.PHONE -> 0
+                CallAudioRouteTab.SPEAKER -> 1
+                CallAudioRouteTab.BLUETOOTH -> 2
+            }
+            renderPreview()
+            return
+        }
+        val svc = CallManager.service ?: return
+        when (tab) {
+            CallAudioRouteTab.PHONE -> {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val target = CallManager.availableEndpoints.firstOrNull {
+                        it.endpointType == CallEndpoint.TYPE_WIRED_HEADSET || it.endpointType == CallEndpoint.TYPE_EARPIECE
+                    }
+                    if (target != null) {
+                        val route = if (target.endpointType == CallEndpoint.TYPE_WIRED_HEADSET) {
+                            CallAudioRoute.WIRED_HEADSET
+                        } else {
+                            CallAudioRoute.EARPIECE
+                        }
+                        CallManager.onUserSelectedAudioRoute(route)
+                        svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+                    }
+                } else {
+                    val hasWired = ((CallManager.audio?.supportedRouteMask ?: 0) and CallAudioState.ROUTE_WIRED_HEADSET) != 0
+                    CallManager.onUserSelectedAudioRoute(if (hasWired) CallAudioRoute.WIRED_HEADSET else CallAudioRoute.EARPIECE)
+                    svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+                }
+            }
+            CallAudioRouteTab.SPEAKER -> {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val target = CallManager.availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER }
+                    if (target != null) {
+                        CallManager.onUserSelectedAudioRoute(CallAudioRoute.SPEAKER)
+                        svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+                    }
+                } else {
+                    CallManager.onUserSelectedAudioRoute(CallAudioRoute.SPEAKER)
+                    svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+                }
+            }
+            CallAudioRouteTab.BLUETOOTH -> {
+                CallManager.reconnectBluetoothNow()
+            }
+        }
+    }
+
+    private fun updateWaveformState() {
+        if (!::waveformView.isInitialized) return
+        val isActiveAndLive = if (previewMode) {
+            !previewRinging && !previewMuted && !previewHeld
+        } else {
+            val c = CallManager.primary()
+            c != null && c.st() == Call.STATE_ACTIVE && !CallManager.isMuted()
+        }
+        waveformView.setActive(isActiveAndLive)
+    }
+
+    private fun updateMiddleCards() {
+        val f = latestCallerFacts
+        if (f == null || f.count == 0) {
+            statTotalValTv.text = "0"
+            statLastValTv.text = "—"
+            statMissedValTv.text = "0"
+            statMissedValTv.setTextColor(white)
+            lastInteractionSummaryTv.text = getString(R.string.first_call)
+        } else {
+            statTotalValTv.text = f.count.toString()
+            val dayStr = relDay(f.last)
+            val durStr = CallScreenLayoutPolicy.formatCompactDuration(f.lastDurationSec, rtl)
+            statLastValTv.text = getString(R.string.last_interaction_summary, dayStr, durStr)
+            statMissedValTv.text = f.missedCount.toString()
+            statMissedValTv.setTextColor(if (f.missedCount > 0) col(R.color.w_gold) else white)
+            lastInteractionSummaryTv.text = "${getString(R.string.last_interaction)} · $dayStr · $durStr"
+        }
+
+        val note = latestCallerNote?.trim().orEmpty()
+        if (note.isNotEmpty()) {
+            lastInteractionNoteTv.text = note
+            lastInteractionNoteTv.setTextColor(white)
+        } else {
+            lastInteractionNoteTv.text = getString(R.string.tap_to_edit_note)
+            lastInteractionNoteTv.setTextColor(soft)
+        }
+    }
+
+    private fun sendQuickReplyAndDecline(msg: String) {
+        if (previewMode) {
+            android.widget.Toast.makeText(
+                this,
+                (if (rtl) "معاينة الرد: " else "Preview reply: ") + msg,
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        CallManager.primary()?.reject(true, msg)
+    }
+
+    private fun scheduleQuickRemindAndDecline(minutes: Int) {
+        if (previewMode) {
+            android.widget.Toast.makeText(
+                this,
+                if (rtl) "معاينة التذكير ($minutes د)" else "Preview Mode · Reminder (${minutes}m)",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val call = CallManager.primary() ?: return
+        val num = call.number()
+        val callerName = if (num.isNotBlank()) Lookup.caller(this, num).name else null
+        Reminders.schedule(this, num, callerName, minutes)
+        toast(R.string.reminder_set)
+        call.reject(false, null)
+    }
+
+    private inner class CallWaveformView(ctx: Context) : View(ctx) {
+        private val barCount = 18
+        private val activePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private var phase = 0f
+        private var amplitude = 0.16f
+        private var animating = false
+        private var isLive = false
+
+        private val frameRunnable = object : Runnable {
+            override fun run() {
+                if (!isAttachedToWindow) {
+                    animating = false
+                    return
+                }
+                if (isLive) {
+                    phase += 0.18f
+                    amplitude += (1f - amplitude) * 0.22f
+                    invalidate()
+                    postOnAnimation(this)
+                } else if (amplitude > 0.17f) {
+                    amplitude += (0.16f - amplitude) * 0.25f
+                    invalidate()
+                    postOnAnimation(this)
+                } else {
+                    amplitude = 0.16f
+                    animating = false
+                    invalidate()
+                }
+            }
+        }
+
+        fun setActive(live: Boolean) {
+            if (isLive == live && (animating || !live)) return
+            isLive = live
+            if (!animating && isAttachedToWindow) {
+                animating = true
+                postOnAnimation(frameRunnable)
+            } else {
+                invalidate()
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            removeCallbacks(frameRunnable)
+            animating = false
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val barW = px(3).toFloat()
+            val step = w / barCount.toFloat()
+            val cy = h / 2f
+            val maxHalfH = (h * 0.44f).coerceAtLeast(px(3).toFloat())
+            val minHalfH = px(2).toFloat()
+
+            for (i in 0 until barCount) {
+                val centerBias = 1f - kotlin.math.abs((i - (barCount - 1) / 2f) / (barCount / 2f)) * 0.45f
+                val wave = 0.5f + 0.5f * kotlin.math.sin((phase + i * 0.55f).toDouble()).toFloat()
+                val frac = (0.16f + (wave * centerBias * 0.84f) * amplitude).coerceIn(0.14f, 1f)
+                val halfH = (maxHalfH * frac).coerceAtLeast(minHalfH)
+                val cx = step * (i + 0.5f)
+                activePaint.color = if (i % 3 == 1) {
+                    if (isLive) col(R.color.w_gold) else 0x55F5C84C
+                } else {
+                    if (isLive) 0xAA4AD295.toInt() else 0x44FFFFFF
+                }
+                canvas.drawRoundRect(
+                    cx - barW / 2f,
+                    cy - halfH,
+                    cx + barW / 2f,
+                    cy + halfH,
+                    barW / 2f,
+                    barW / 2f,
+                    activePaint
+                )
+            }
         }
     }
 
