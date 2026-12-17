@@ -93,6 +93,26 @@ object CallNotes {
 
     fun get(c: Context, number: String, date: Long): String? = all(c).optString(key(number, date)).takeIf { it.isNotBlank() }
 
+    fun latestForNumber(c: Context, number: String): String? {
+        val k = Norm.phoneKey(number)
+        if (k.isEmpty()) return null
+        val prefix = "$k@"
+        val j = all(c)
+        var bestTs = -1L
+        var bestText: String? = null
+        for (entryKey in j.keys()) {
+            if (!entryKey.startsWith(prefix)) continue
+            val text = j.optString(entryKey).trim()
+            if (text.isEmpty()) continue
+            val ts = entryKey.substringAfter('@', "0").toLongOrNull() ?: 0L
+            if (ts >= bestTs) {
+                bestTs = ts
+                bestText = text
+            }
+        }
+        return bestText
+    }
+
     /** Phone keys of calls whose note contains the text (for searching history). */
     fun numbersMatching(c: Context, q: String): Set<String> {
         val t = Norm.text(q).trim(); if (t.length < 2) return emptySet()

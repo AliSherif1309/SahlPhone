@@ -125,19 +125,45 @@ class CallActivity : Activity() {
 }
 
 /** Facts about a caller for the call screen. */
-data class CallerFacts(val count: Int, val last: Long, val note: String?, val starred: Boolean)
+data class CallerFacts(
+    val count: Int,
+    val last: Long,
+    val note: String?,
+    val starred: Boolean,
+    val lastDurationSec: Long = 0L,
+    val lastType: Int = 0,
+    val missedCount: Int = 0
+)
 
 object Facts {
     fun of(c: Context, number: String): CallerFacts {
         val key = Norm.phoneKey(number)
-        var count = 0; var last = 0L
+        var count = 0
+        var last = 0L
+        var lastDurationSec = 0L
+        var lastType = 0
+        var missedCount = 0
         if (key.isNotEmpty()) try {
-            c.contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE),
-                null, null, CallLog.Calls.DATE + " DESC")?.use {
+            c.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.TYPE),
+                null,
+                null,
+                CallLog.Calls.DATE + " DESC"
+            )?.use {
                 var seen = 0
                 while (it.moveToNext() && seen++ < 3000) {
                     val n = it.getString(0) ?: continue
-                    if (Norm.phoneKey(n) == key) { count++; if (last == 0L) last = it.getLong(1) }
+                    if (Norm.phoneKey(n) == key) {
+                        count++
+                        val type = it.getInt(3)
+                        if (type == CallLog.Calls.MISSED_TYPE) missedCount++
+                        if (last == 0L) {
+                            last = it.getLong(1)
+                            lastDurationSec = it.getLong(2).coerceAtLeast(0L)
+                            lastType = type
+                        }
+                    }
                 }
             }
         } catch (e: Exception) { }
@@ -155,6 +181,6 @@ object Facts {
                 }
             }
         } catch (e: Exception) { }
-        return CallerFacts(count, last, note, starred)
+        return CallerFacts(count, last, note, starred, lastDurationSec, lastType, missedCount)
     }
 }

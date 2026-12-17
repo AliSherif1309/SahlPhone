@@ -251,4 +251,17 @@
     <string name="calls_on_day">%1$d مكالمة في هذا اليوم</string>
     <string name="one_call_on_day">مكالمة واحدة في هذا اليوم</string>
     <string name="no_calls_on_day">لا توجد مكالمات في هذا اليوم</string>
+    <string name="stat_total_calls">الإجمالي</string>
+    <string name="stat_last_call">آخر مكالمة</string>
+    <string name="stat_missed_calls">فائتة</string>
+    <string name="quick_reply_chip_on_way">أنا في الطريق</string>
+    <string name="quick_reply_chip_shortly">سأتصل بك قريبًا</string>
+    <string name="quick_reply_chip_meeting">أنا في اجتماع</string>
+    <string name="quick_remind_15m">١٥ د</string>
+    <string name="quick_remind_30m">٣٠ د</string>
+    <string name="quick_remind_1h">١ س</string>
+    <string name="audio_route_phone">الهاتف</string>
+    <string name="last_interaction">آخر تفاعل</string>
+    <string name="last_interaction_summary">%1$s · %2$s</string>
+    <string name="tap_to_edit_note">اضغط لإضافة ملاحظة</string>
 </resources>
