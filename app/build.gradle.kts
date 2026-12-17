@@ -10,7 +10,7 @@ android {
         minSdk = 26
         targetSdk = 35
         // GitHub Actions run number becomes the version, so every release is newer
-        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "90").toInt().coerceAtLeast(90)
         versionCode = run
         versionName = "1.$run"
     }
