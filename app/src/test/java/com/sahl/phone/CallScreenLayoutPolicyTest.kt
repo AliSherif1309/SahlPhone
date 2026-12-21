@@ -168,4 +168,91 @@ class CallScreenLayoutPolicyTest {
         assertEquals("1h 5m", CallScreenLayoutPolicy.formatCompactDuration(3900, rtl = false))
         assertEquals("1س 5د", CallScreenLayoutPolicy.formatCompactDuration(3900, rtl = true))
     }
+
+    @Test
+    fun longMixedArabicEnglishCallerNameSizingIsStableAndBounded() {
+        val mixedLong = "Engr Mohamed Awad زراعية Qatar"
+        assertTrue(CallScreenLayoutPolicy.hasMixedBidi(mixedLong))
+        assertFalse(CallScreenLayoutPolicy.hasMixedBidi("Ahmed Al-Mansoor"))
+        assertFalse(CallScreenLayoutPolicy.hasMixedBidi("أحمد المنصور"))
+
+        val shortSp = CallScreenLayoutPolicy.computeStableCallerNameSp("Ali")
+        val medSp = CallScreenLayoutPolicy.computeStableCallerNameSp("Ahmed Al-Mansoor")
+        val mixedSp = CallScreenLayoutPolicy.computeStableCallerNameSp(mixedLong)
+        val veryLongSp = CallScreenLayoutPolicy.computeStableCallerNameSp(
+            "Engr Mohamed Awad زراعية Qatar Facilities Management"
+        )
+
+        assertEquals(26f, shortSp, 0.01f)
+        assertTrue(medSp <= shortSp)
+        assertTrue(mixedSp in 18f..22f)
+        assertEquals(18f, veryLongSp, 0.01f)
+        // Calling repeatedly with the same name must always return the exact same value
+        assertEquals(mixedSp, CallScreenLayoutPolicy.computeStableCallerNameSp(mixedLong), 0f)
+    }
+
+    @Test
+    fun hysteresisPreventsDensityOscillationAcrossAvatarTransitions() {
+        // Starts in NORMAL, shrinks just below 210dp -> drops to COMPACT (avatar 88dp -> 72dp, +16dp to middle)
+        val down = CallScreenLayoutPolicy.compute(
+            middleHeightDp = 198f,
+            fontScale = 1.0f,
+            isRinging = false,
+            padOrNoteOpen = false,
+            imeVisible = false,
+            previousDensity = CallMiddleDensity.NORMAL
+        )
+        assertEquals(CallMiddleDensity.COMPACT, down.density)
+        assertEquals(72, down.avatarSizeDp)
+
+        // +16dp returned to middleScroll (198 -> 214dp) must NOT bounce back to NORMAL
+        val afterBounce = CallScreenLayoutPolicy.compute(
+            middleHeightDp = 214f,
+            fontScale = 1.0f,
+            isRinging = false,
+            padOrNoteOpen = false,
+            imeVisible = false,
+            previousDensity = down.density
+        )
+        assertEquals(CallMiddleDensity.COMPACT, afterBounce.density)
+
+        // Must cross full hysteresis enter threshold (234dp) to step back up to NORMAL
+        val backUp = CallScreenLayoutPolicy.compute(
+            middleHeightDp = 236f,
+            fontScale = 1.0f,
+            isRinging = false,
+            padOrNoteOpen = false,
+            imeVisible = false,
+            previousDensity = afterBounce.density
+        )
+        assertEquals(CallMiddleDensity.NORMAL, backUp.density)
+    }
+
+    @Test
+    fun normalizeMiddleHeightRemovesAvatarResizeFeedback() {
+        val baseWith88 = CallScreenLayoutPolicy.normalizeMiddleHeightDp(
+            measuredMiddleHeightDp = 198f,
+            currentAvatarVisible = true,
+            currentAvatarSizeDp = 88
+        )
+        val afterShrinkTo72 = CallScreenLayoutPolicy.normalizeMiddleHeightDp(
+            measuredMiddleHeightDp = 214f,
+            currentAvatarVisible = true,
+            currentAvatarSizeDp = 72
+        )
+        val afterShrinkTo56 = CallScreenLayoutPolicy.normalizeMiddleHeightDp(
+            measuredMiddleHeightDp = 230f,
+            currentAvatarVisible = true,
+            currentAvatarSizeDp = 56
+        )
+        val afterHidden0 = CallScreenLayoutPolicy.normalizeMiddleHeightDp(
+            measuredMiddleHeightDp = 286f,
+            currentAvatarVisible = false,
+            currentAvatarSizeDp = 0
+        )
+        assertEquals(198f, baseWith88, 0.01f)
+        assertEquals(baseWith88, afterShrinkTo72, 0.01f)
+        assertEquals(baseWith88, afterShrinkTo56, 0.01f)
+        assertEquals(baseWith88, afterHidden0, 0.01f)
+    }
 }

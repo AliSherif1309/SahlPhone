@@ -113,6 +113,7 @@ class InCallActivity : SahlActivity() {
     private val secondaryPills = HashMap<String, View>()
 
     private var shownNumber: String? = null
+    private var shownName: String? = null
     private var shownAccountId: String? = null
     private var askedSim: Call? = null
     private var prox: PowerManager.WakeLock? = null
@@ -184,7 +185,7 @@ class InCallActivity : SahlActivity() {
         topHeader = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, px(6))
+            setPadding(0, 0, 0, px(4))
         }
 
         // Top badges (Prayer silence / Held call)
@@ -208,22 +209,25 @@ class InCallActivity : SahlActivity() {
 
         nameTv = text("", 24f, white, true).apply {
             gravity = Gravity.CENTER
-            setPadding(px(8), px(8), px(8), 0)
-            setLineSpacing(0f, 0.96f)
+            textDirection = View.TEXT_DIRECTION_ANY_RTL
+            includeFontPadding = false
+            setPadding(px(8), px(6), px(8), 0)
+            setLineSpacing(0f, 0.98f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setAutoSizeTextTypeUniformWithConfiguration(15, 24, 1, TypedValue.COMPLEX_UNIT_SP)
         }
-        numberTv = text("", 14.5f, soft).apply {
+        numberTv = text("", 14f, soft).apply {
             gravity = Gravity.CENTER
             textDirection = View.TEXT_DIRECTION_LTR
             setPadding(px(8), px(2), px(8), 0)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        statusTv = text("", 15.5f, col(R.color.w_gold), true).apply {
+        statusTv = text("", 15f, col(R.color.w_gold), true).apply {
             gravity = Gravity.CENTER
-            setPadding(0, px(3), 0, 0)
+            minWidth = px(92)
+            fontFeatureSettings = "tnum"
+            setPadding(0, px(2), 0, 0)
             maxLines = 1
         }
         simBadgeTv = text("", 12f, col(R.color.w_gold), true).apply {
@@ -284,8 +288,10 @@ class InCallActivity : SahlActivity() {
         middleContent.addView(padBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
 
         middleScroll = ScrollView(this).apply {
-            isFillViewport = true
+            isFillViewport = false
             isVerticalScrollBarEnabled = false
+            clipChildren = true
+            clipToPadding = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(middleContent, FrameLayout.LayoutParams(-1, -2))
             addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
@@ -304,8 +310,8 @@ class InCallActivity : SahlActivity() {
 
         val gridCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = round(cardFill, 26f, cardStroke)
-            setPadding(px(10), px(10), px(10), px(8))
+            background = round(cardFill, 24f, cardStroke)
+            setPadding(px(10), px(8), px(10), px(6))
         }
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row1.addView(makeGridTile("mute", R.drawable.ic_mic, getString(R.string.mute)) {
@@ -351,7 +357,7 @@ class InCallActivity : SahlActivity() {
         extraRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, px(8), 0, 0)
+            setPadding(0, px(6), 0, 0)
         }
         val btReconnectPill = secondaryPill("bt_reconnect", R.drawable.ic_bluetooth, R.string.bt_reconnect) {
             if (previewMode) {
@@ -398,7 +404,7 @@ class InCallActivity : SahlActivity() {
 
         activeBox.addView(
             endCallPill(),
-            LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(10) }
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(8) }
         )
         root.addView(activeBox, LinearLayout.LayoutParams(-1, -2))
 
@@ -830,20 +836,57 @@ class InCallActivity : SahlActivity() {
         warnCard.visibility = if (warnTv.visibility == View.VISIBLE && !hidden) View.VISIBLE else View.GONE
     }
 
+    private fun setCallerNameStable(rawName: String) {
+        if (rawName == shownName && nameTv.text.toString() == rawName) return
+        shownName = rawName
+        nameTv.text = rawName
+        val stableSp = CallScreenLayoutPolicy.computeStableCallerNameSp(rawName)
+        if (nameTv.textSize != TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, stableSp, resources.displayMetrics)) {
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, stableSp)
+        }
+    }
+
+    private fun setPaddingIfChanged(v: View, l: Int, t: Int, r: Int, b: Int) {
+        if (v.paddingLeft != l || v.paddingTop != t || v.paddingRight != r || v.paddingBottom != b) {
+            v.setPadding(l, t, r, b)
+        }
+    }
+
+    private fun setBottomMarginIfChanged(v: View, bottom: Int) {
+        val lp = v.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (lp.bottomMargin != bottom) {
+            lp.bottomMargin = bottom
+            v.layoutParams = lp
+        }
+    }
+
+    private fun setVisIfChanged(v: View, vis: Int) {
+        if (v.visibility != vis) v.visibility = vis
+    }
+
     private fun syncResponsiveLayout(force: Boolean = false) {
         val padOrNote = padBox.visibility == View.VISIBLE || noteOpen
         val isRinging = if (previewMode) previewRinging else CallManager.primary()?.st() == Call.STATE_RINGING
-        val middleHeightDp = if (::middleScroll.isInitialized && middleScroll.height > 0) {
-            middleScroll.height / resources.displayMetrics.density
+        val densityPx = resources.displayMetrics.density
+        val normalizedMiddleHeightDp = if (::middleScroll.isInitialized && middleScroll.height > 0) {
+            val measuredDp = middleScroll.height / densityPx
+            val avatarVisible = avatarBox.visibility == View.VISIBLE
+            val avatarSizeDp = if (avatarVisible) (avatarBox.layoutParams?.height ?: 0) / densityPx else 0f
+            CallScreenLayoutPolicy.normalizeMiddleHeightDp(
+                measuredMiddleHeightDp = measuredDp,
+                currentAvatarVisible = avatarVisible,
+                currentAvatarSizeDp = avatarSizeDp.toInt()
+            )
         } else {
             240f
         }
         val plan = CallScreenLayoutPolicy.compute(
-            middleHeightDp = middleHeightDp,
+            middleHeightDp = normalizedMiddleHeightDp,
             fontScale = resources.configuration.fontScale,
             isRinging = isRinging,
             padOrNoteOpen = padOrNote,
-            imeVisible = imeVisible
+            imeVisible = imeVisible,
+            previousDensity = lastAppliedPlan?.density
         )
         if (!force && plan == lastAppliedPlan) return
         lastAppliedPlan = plan
@@ -851,7 +894,7 @@ class InCallActivity : SahlActivity() {
     }
 
     private fun applyLayoutPlan(plan: CallScreenLayoutPlan) {
-        avatarBox.visibility = if (plan.showAvatar) View.VISIBLE else View.GONE
+        setVisIfChanged(avatarBox, if (plan.showAvatar) View.VISIBLE else View.GONE)
         if (plan.showAvatar) {
             val sizePx = px(plan.avatarSizeDp)
             val lp = avatarBox.layoutParams
@@ -867,26 +910,26 @@ class InCallActivity : SahlActivity() {
         val vPad = px(plan.cardPaddingVerticalDp)
         val gap = px(plan.cardGapDp)
 
-        incomingStatsCard.setPadding(hPad, vPad, hPad, vPad)
-        (incomingStatsCard.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = gap
-        incomingQuickCard.setPadding(hPad, vPad, hPad, vPad)
-        activeAudioCard.setPadding(hPad, vPad, hPad, vPad)
-        (activeAudioCard.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = gap
-        lastInteractionCard.setPadding(hPad, vPad, hPad, vPad)
+        setPaddingIfChanged(incomingStatsCard, hPad, vPad, hPad, vPad)
+        setBottomMarginIfChanged(incomingStatsCard, gap)
+        setPaddingIfChanged(incomingQuickCard, hPad, vPad, hPad, vPad)
+        setPaddingIfChanged(activeAudioCard, hPad, vPad, hPad, vPad)
+        setBottomMarginIfChanged(activeAudioCard, gap)
+        setPaddingIfChanged(lastInteractionCard, hPad, vPad, hPad, vPad)
 
-        (ringExtraRow.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = px(plan.ringActionBottomMarginDp)
+        setBottomMarginIfChanged(ringExtraRow, px(plan.ringActionBottomMarginDp))
 
-        incomingMiddleBox.visibility = if (plan.showIncomingStats || plan.showIncomingQuickReplies) View.VISIBLE else View.GONE
-        incomingStatsCard.visibility = if (plan.showIncomingStats) View.VISIBLE else View.GONE
-        incomingQuickCard.visibility = if (plan.showIncomingQuickReplies) View.VISIBLE else View.GONE
-        quickRemindRow.visibility = if (plan.showIncomingQuickReminders) View.VISIBLE else View.GONE
+        setVisIfChanged(incomingMiddleBox, if (plan.showIncomingStats || plan.showIncomingQuickReplies) View.VISIBLE else View.GONE)
+        setVisIfChanged(incomingStatsCard, if (plan.showIncomingStats) View.VISIBLE else View.GONE)
+        setVisIfChanged(incomingQuickCard, if (plan.showIncomingQuickReplies) View.VISIBLE else View.GONE)
+        setVisIfChanged(quickRemindRow, if (plan.showIncomingQuickReminders) View.VISIBLE else View.GONE)
 
-        activeMiddleBox.visibility = if (plan.showAudioRouteBar || plan.showLastInteractionSummary) View.VISIBLE else View.GONE
-        activeAudioCard.visibility = if (plan.showWaveform || plan.showAudioRouteBar) View.VISIBLE else View.GONE
-        waveformView.visibility = if (plan.showWaveform) View.VISIBLE else View.GONE
-        audioRouteRow.visibility = if (plan.showAudioRouteBar) View.VISIBLE else View.GONE
-        lastInteractionCard.visibility = if (plan.showLastInteractionSummary) View.VISIBLE else View.GONE
-        lastInteractionNoteRow.visibility = if (plan.showLastInteractionNote) View.VISIBLE else View.GONE
+        setVisIfChanged(activeMiddleBox, if (plan.showAudioRouteBar || plan.showLastInteractionSummary) View.VISIBLE else View.GONE)
+        setVisIfChanged(activeAudioCard, if (plan.showWaveform || plan.showAudioRouteBar) View.VISIBLE else View.GONE)
+        setVisIfChanged(waveformView, if (plan.showWaveform) View.VISIBLE else View.GONE)
+        setVisIfChanged(audioRouteRow, if (plan.showAudioRouteBar) View.VISIBLE else View.GONE)
+        setVisIfChanged(lastInteractionCard, if (plan.showLastInteractionSummary) View.VISIBLE else View.GONE)
+        setVisIfChanged(lastInteractionNoteRow, if (plan.showLastInteractionNote) View.VISIBLE else View.GONE)
         updateWaveformState()
     }
 
@@ -1299,7 +1342,7 @@ class InCallActivity : SahlActivity() {
         val mockNumber = "+974 5512 3456"
         val mockCountry = if (rtl) "قطر" else "Qatar"
 
-        nameTv.text = mockName
+        setCallerNameStable(mockName)
         numberTv.text = "$mockNumber  ·  $mockCountry"
         numberTv.visibility = View.VISIBLE
         avatarBox.background = oval(avatarColor(mockName))
@@ -1371,7 +1414,7 @@ class InCallActivity : SahlActivity() {
     }
 
     private fun renderPreviewStatus() {
-        statusTv.text = when {
+        val next = when {
             previewRinging -> getString(R.string.incoming)
             previewHeld -> getString(R.string.on_hold)
             else -> {
@@ -1379,6 +1422,7 @@ class InCallActivity : SahlActivity() {
                 if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
             }
         }
+        if (statusTv.text.toString() != next) statusTv.text = next
     }
 
     companion object {
@@ -1440,12 +1484,13 @@ class InCallActivity : SahlActivity() {
             shownNumber = num
             val who = Lookup.caller(this, num)
             val showName = who.name ?: call.displayName()
-            nameTv.text = showName ?: num.ifBlank { getString(R.string.private_number) }
+            val resolvedName = showName ?: num.ifBlank { getString(R.string.private_number) }
+            setCallerNameStable(resolvedName)
             val country = if (num.isNotBlank()) Countries.of(num, Sahl.countryCode(this), rtl) else null
             numberTv.text = listOfNotNull(if (showName != null) num else null, country).joinToString("  ·  ")
             numberTv.visibility = if (numberTv.text.isNullOrBlank()) View.GONE else View.VISIBLE
-            avatarBox.background = oval(avatarColor(nameTv.text.toString()))
-            avatarLetter.text = Norm.section(nameTv.text.toString()).let { if (it == "#") "" else it }
+            avatarBox.background = oval(avatarColor(resolvedName))
+            avatarLetter.text = Norm.section(resolvedName).let { if (it == "#") "" else it }
             Thumbs.load(this, who.photo, avatarImg, avatarLetter)
             loadFacts(num)
         }
@@ -1499,7 +1544,7 @@ class InCallActivity : SahlActivity() {
 
         updateAudioRouteRow()
         updateWaveformState()
-        syncCompactMode()
+        syncResponsiveLayout()
 
         // Two calls: show who is on hold, enable swap/merge pills; 1-tap BT reconnect when BT is available
         val others = CallManager.calls.filter { it !== call && it.st() != Call.STATE_DISCONNECTED }
@@ -1582,7 +1627,7 @@ class InCallActivity : SahlActivity() {
             return
         }
         val call = CallManager.primary() ?: return
-        statusTv.text = when (call.st()) {
+        val next = when (call.st()) {
             Call.STATE_RINGING -> getString(R.string.incoming)
             Call.STATE_DIALING -> {
                 if (dialingSince == 0L || dialingCall !== call) {
@@ -1601,6 +1646,7 @@ class InCallActivity : SahlActivity() {
             Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> getString(R.string.ended)
             else -> ""
         }
+        if (statusTv.text.toString() != next) statusTv.text = next
     }
 
     // ---------- Incoming & Active middle cards ----------
@@ -1778,8 +1824,10 @@ class InCallActivity : SahlActivity() {
             background = round(cardFill, 18f, cardStroke)
             setPadding(px(14), px(10), px(14), px(10))
         }
-        waveformView = CallWaveformView(this)
-        activeAudioCard.addView(waveformView, LinearLayout.LayoutParams(-1, px(26)).apply { bottomMargin = px(8) })
+        waveformView = CallWaveformView(this).apply {
+            minimumHeight = px(24)
+        }
+        activeAudioCard.addView(waveformView, LinearLayout.LayoutParams(-1, px(24)).apply { bottomMargin = px(6) })
 
         audioRouteRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
