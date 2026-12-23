@@ -1,0 +1,79 @@
+name: Manual Release (Zero-Quota)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read app version
+        id: ver
+        run: |
+          VC=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -n1)
+          VN=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | cut -d'"' -f2 | head -n1)
+          if [ -z "$VC" ] || [ -z "$VN" ]; then
+            echo "::error::Could not parse versionCode/versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "name=$VN" >> "$GITHUB_OUTPUT"
+          echo "SahlPhone versionCode=$VC versionName=$VN"
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Add the KEYSTORE_B64 and KEYSTORE_PASS secrets first"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          cache-disabled: true
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon -q --console=plain
+
+      - name: Package APK and SHA-256 checksums
+        run: |
+          VER="${{ steps.ver.outputs.name }}"
+          APK="SahlPhone-v${VER}.apk"
+          cp app/build/outputs/apk/release/*.apk "$APK"
+          sha256sum "$APK" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: SahlPhone v${{ steps.ver.outputs.name }}
+          body_path: SHA256SUMS.txt
+          files: |
+            SahlPhone-v${{ steps.ver.outputs.name }}.apk
+            SHA256SUMS.txt
+          make_latest: true
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

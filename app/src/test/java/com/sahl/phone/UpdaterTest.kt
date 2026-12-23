@@ -68,4 +68,19 @@ class UpdaterTest {
         assertTrue(Updater.due(interval + 1, 1))
         assertTrue(Updater.due(10, 20))
     }
+
+    @Test fun parsesLatestRedirectFallback() {
+        val rel = Updater.parseLatestRedirect("https://github.com/AliSherif1309/SahlPhone/releases/tag/v1.92")
+        assertNotNull(rel)
+        assertEquals("v1.92", rel!!.tag)
+        assertEquals("https://github.com/AliSherif1309/SahlPhone/releases/download/v1.92/SahlPhone-v1.92.apk", rel.apk)
+        assertEquals("https://github.com/AliSherif1309/SahlPhone/releases/tag/v1.92", rel.page)
+        assertEquals("", rel.notes)
+
+        assertNull(Updater.parseLatestRedirect("http://github.com/AliSherif1309/SahlPhone/releases/tag/v1.92"))
+        assertNull(Updater.parseLatestRedirect("https://github.com/AliSherif1309/OtherRepo/releases/tag/v1.92"))
+        assertNull(Updater.parseLatestRedirect("https://github.com/AliSherif1309/SahlPhone/releases/tag/v1.92-beta"))
+        assertNull(Updater.parseLatestRedirect("https://github.com/AliSherif1309/SahlPhone/releases/tag/v1.92?x=1"))
+        assertNull(Updater.parseLatestRedirect("https://github.com/AliSherif1309/SahlPhone/releases/tag/v1.92/extra"))
+    }
 }

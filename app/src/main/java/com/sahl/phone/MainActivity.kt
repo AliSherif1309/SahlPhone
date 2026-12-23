@@ -479,11 +479,7 @@ class MainActivity : SahlActivity() {
     private fun sms(n: String) = go(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(n))))
 
     private fun addContactWithNumber(number: String, name: String? = null) {
-        go(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)
-            .putExtra(ContactsContract.Intents.Insert.PHONE, number).apply {
-                if (!name.isNullOrBlank()) putExtra(ContactsContract.Intents.Insert.NAME, name)
-                if (packageInstalled("com.sahl.contacts")) setPackage("com.sahl.contacts")
-            })
+        sahlSaveContactSheet(number, name)
     }
 
     // ---------- Keypad ----------
@@ -1654,11 +1650,7 @@ class MainActivity : SahlActivity() {
             }
         ))
         if (!saved) items.add(Triple(R.drawable.ic_person_add, getString(R.string.add_contact)) {
-            go(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)
-                .putExtra(ContactsContract.Intents.Insert.PHONE, r.number).apply {
-                    if (!name.isNullOrBlank()) putExtra(ContactsContract.Intents.Insert.NAME, name)
-                    if (packageInstalled("com.sahl.contacts")) setPackage("com.sahl.contacts")
-                })
+            addContactWithNumber(r.number, name)
         })
         items.add(Triple(R.drawable.ic_block, getString(R.string.block)) { toast(if (Guard.block(this, r.number)) R.string.blocked_done else R.string.make_default) })
         items.add(Triple(R.drawable.ic_delete, getString(R.string.delete_entry)) {
@@ -1826,8 +1818,11 @@ class MainActivity : SahlActivity() {
     }
 
     private fun addContact() {
-        go(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)
-            .apply { if (packageInstalled("com.sahl.contacts")) setPackage("com.sahl.contacts") })
+        ContactSaveHelper.launchSafely(
+            this,
+            ContactSaveHelper.createNewContactIntent(""),
+            preferredPackage = ContactSaveHelper.SAHL_CONTACTS_PACKAGE
+        )
     }
 
     private fun editContact(p: Person) {

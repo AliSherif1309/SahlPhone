@@ -37,6 +37,9 @@
     <string name="copy">نسخ</string>
     <string name="copied">تم النسخ</string>
     <string name="add_contact">إضافة إلى جهات الاتصال</string>
+    <string name="create_new_contact">إنشاء جهة اتصال جديدة</string>
+    <string name="add_to_existing_contact">إضافة إلى جهة اتصال موجودة</string>
+    <string name="no_contacts_app">لا يوجد تطبيق لجهات الاتصال</string>
     <string name="block">حظر الرقم</string>
     <string name="blocked_done">تم حظر الرقم</string>
     <string name="delete_entry">حذف من السجل</string>

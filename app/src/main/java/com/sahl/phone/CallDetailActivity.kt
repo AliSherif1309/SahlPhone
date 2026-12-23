@@ -544,11 +544,7 @@ class CallDetailActivity : SahlActivity() {
     private fun remind() = sahlRemindSheet(number, Lookup.caller(this, number).name)
 
     private fun addContact(name: String? = null) {
-        val i = Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)
-            .putExtra(ContactsContract.Intents.Insert.PHONE, number)
-        if (!name.isNullOrBlank()) i.putExtra(ContactsContract.Intents.Insert.NAME, name)
-        try { packageManager.getPackageInfo("com.sahl.contacts", 0); i.setPackage("com.sahl.contacts") } catch (e: Exception) { }
-        go(i)
+        sahlSaveContactSheet(number, name)
     }
 
     private fun deleteAll() {

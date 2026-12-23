@@ -23,6 +23,7 @@ import java.util.concurrent.Executors
 object Updater {
     private const val REPO = "AliSherif1309/SahlPhone"
     private const val ENDPOINT = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val LATEST_REDIRECT = "https://github.com/$REPO/releases/latest"
     private const val LIMIT = 100L * 1024 * 1024
     const val INTERVAL = 24L * 60 * 60 * 1000
     private val worker = Executors.newSingleThreadExecutor()
@@ -75,7 +76,23 @@ object Updater {
         setRequestProperty("User-Agent", "SahlPhone-Android")
     }
 
-    private fun fetch(): Release {
+    fun parseLatestRedirect(location: String): Release? {
+        return try {
+            val u = URI(location)
+            if (u.scheme != "https" || u.host != "github.com" || u.port != -1 || u.userInfo != null ||
+                u.query != null || u.fragment != null) return null
+            val prefix = "/$REPO/releases/tag/"
+            if (!u.rawPath.startsWith(prefix)) return null
+            val tag = u.rawPath.removePrefix(prefix).trimEnd('/')
+            if (tag.contains('/') || tag.contains('%') || compareVersions(tag, tag) == null) return null
+            val expected = "SahlPhone-v${tag.removePrefix("v").removePrefix("V")}.apk"
+            val apk = "https://github.com/$REPO/releases/download/$tag/$expected"
+            if (!validAsset(apk)) return null
+            Release(tag, apk, "https://github.com/$REPO/releases/tag/$tag", "")
+        } catch (_: Exception) { null }
+    }
+
+    private fun fetchApi(): Release {
         val c = connection(ENDPOINT)
         try {
             if (c.responseCode != 200) throw IOException("Release check failed")
@@ -87,6 +104,22 @@ object Updater {
             return parseRelease(String(bytes, Charsets.UTF_8))
         } finally { c.disconnect() }
     }
+
+    private fun fetchLatestRedirect(): Release {
+        val c = connection(LATEST_REDIRECT).apply {
+            setRequestProperty("Accept", "text/html")
+        }
+        try {
+            if (c.responseCode !in listOf(301, 302, 303, 307, 308)) {
+                throw IOException("Latest release redirect failed")
+            }
+            val raw = c.getHeaderField("Location") ?: throw IOException("Missing redirect location")
+            val resolved = URI(LATEST_REDIRECT).resolve(raw).toString()
+            return parseLatestRedirect(resolved) ?: throw IOException("Invalid release redirect")
+        } finally { c.disconnect() }
+    }
+
+    private fun fetch(): Release = runCatching { fetchApi() }.getOrElse { fetchLatestRedirect() }
 
     fun check(activity: Activity, manual: Boolean, callback: (Result<Release?>) -> Unit) {
         val p = prefs(activity)
