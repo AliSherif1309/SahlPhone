@@ -264,6 +264,11 @@
     <string name="quick_remind_30m">30m</string>
     <string name="quick_remind_1h">1h</string>
     <string name="audio_route_phone">Phone</string>
+    <string name="audio_output">Audio output</string>
+    <string name="earpiece">Phone Earpiece</string>
+    <string name="wired_headset">Wired headset</string>
+    <string name="default_dialer_missing_audio">Set Sahl Phone as default to control in-call speaker, earpiece, and Bluetooth audio routing.</string>
+    <string name="default_dialer_active">Sahl Phone is your default phone app</string>
     <string name="last_interaction">Last interaction</string>
     <string name="last_interaction_summary">%1$s · %2$s</string>
     <string name="tap_to_edit_note">Tap to add note</string>

@@ -533,7 +533,7 @@ object PhoneHealthCheck {
     }
 
     @Suppress("DEPRECATION")
-    private fun requestDialerRole(activity: Activity) {
+    internal fun requestDialerRole(activity: Activity) {
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val rm = activity.getSystemService(RoleManager::class.java)

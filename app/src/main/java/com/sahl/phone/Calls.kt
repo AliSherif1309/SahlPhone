@@ -12,6 +12,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -190,25 +192,208 @@ object CallManager {
 
     private var pendingBtRecovery: Runnable? = null
     private var pendingBtVerify: Runnable? = null
+    private var pendingRouteVerify: Runnable? = null
+    private var activeRouteTarget: AudioRouteTarget? = null
+    private var activeRouteRequestToken: Int = 0
+    private var usedAudioManagerFallback: Boolean = false
+
+    private const val ROUTE_VERIFY_DELAY_MS = 550L
+
+    private fun kindFromEndpointType(type: Int): AudioOutputKind? = when (type) {
+        CallEndpoint.TYPE_SPEAKER -> AudioOutputKind.SPEAKER
+        CallEndpoint.TYPE_BLUETOOTH -> AudioOutputKind.BLUETOOTH
+        CallEndpoint.TYPE_WIRED_HEADSET -> AudioOutputKind.WIRED_HEADSET
+        CallEndpoint.TYPE_EARPIECE -> AudioOutputKind.EARPIECE
+        else -> null
+    }
 
     @Suppress("DEPRECATION")
-    fun isMuted(): Boolean = if (Build.VERSION.SDK_INT >= 34) muted else audio?.isMuted == true
+    fun confirmedOutputKind(): AudioOutputKind {
+        if (Build.VERSION.SDK_INT >= 34) {
+            endpoint?.let { ep -> kindFromEndpointType(ep.endpointType)?.let { return it } }
+        }
+        return CallAudioRoutingPolicy.kindFromLegacyRoute(audio?.route ?: CallAudioState.ROUTE_EARPIECE)
+    }
 
     @Suppress("DEPRECATION")
-    fun isSpeaker(): Boolean = if (Build.VERSION.SDK_INT >= 34) endpoint?.endpointType == CallEndpoint.TYPE_SPEAKER
-        else audio?.route == CallAudioState.ROUTE_SPEAKER
+    fun confirmedActiveBtAddress(): String? {
+        if (Build.VERSION.SDK_INT >= 28 && audio?.route == CallAudioState.ROUTE_BLUETOOTH) {
+            return try { audio?.activeBluetoothDevice?.address } catch (_: SecurityException) { null }
+        }
+        return null
+    }
 
     @Suppress("DEPRECATION")
-    fun isBluetooth(): Boolean = if (Build.VERSION.SDK_INT >= 34) endpoint?.endpointType == CallEndpoint.TYPE_BLUETOOTH
-        else audio?.route == CallAudioState.ROUTE_BLUETOOTH
+    fun confirmedActiveEndpointId(): String? =
+        if (Build.VERSION.SDK_INT >= 34) endpoint?.identifier?.toString() else null
 
     @Suppress("DEPRECATION")
-    fun isEarpiece(): Boolean = if (Build.VERSION.SDK_INT >= 34) endpoint == null || endpoint?.endpointType == CallEndpoint.TYPE_EARPIECE
-        else audio == null || audio?.route == CallAudioState.ROUTE_EARPIECE
+    fun confirmedBluetoothDevicesCount(): Int {
+        if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            return availableEndpoints.count { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+        }
+        val a = audio ?: return 0
+        if (Build.VERSION.SDK_INT >= 28) {
+            val devices = try { a.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
+            if (devices.isNotEmpty()) return devices.size
+        }
+        return if ((a.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0) 1 else 0
+    }
 
     @Suppress("DEPRECATION")
-    fun hasBluetooth(): Boolean = if (Build.VERSION.SDK_INT >= 34) availableEndpoints.any { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
-        else audio != null && (audio!!.supportedRouteMask and CallAudioState.ROUTE_BLUETOOTH) != 0
+    fun isMuted(): Boolean = if (Build.VERSION.SDK_INT >= 34 && endpoint != null) muted else audio?.isMuted == true || muted
+
+    fun isSpeaker(): Boolean = confirmedOutputKind() == AudioOutputKind.SPEAKER
+
+    fun isBluetooth(): Boolean = confirmedOutputKind() == AudioOutputKind.BLUETOOTH
+
+    fun isWiredHeadset(): Boolean = confirmedOutputKind() == AudioOutputKind.WIRED_HEADSET
+
+    fun isEarpiece(): Boolean = confirmedOutputKind() == AudioOutputKind.EARPIECE
+
+    fun hasBluetooth(): Boolean = confirmedBluetoothDevicesCount() > 0
+
+    private fun readBtDeviceName(ctx: Context, device: android.bluetooth.BluetoothDevice?): String? {
+        if (device == null) return null
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return null
+        return try { device.name?.takeIf { it.isNotBlank() } } catch (_: SecurityException) { null }
+    }
+
+    private fun readBtDeviceAddress(device: android.bluetooth.BluetoothDevice?): String? {
+        if (device == null) return null
+        return try { device.address?.takeIf { it.isNotBlank() } } catch (_: SecurityException) { null }
+    }
+
+    @Suppress("DEPRECATION")
+    fun activeOutputName(ctx: Context): String? {
+        if (Build.VERSION.SDK_INT >= 34) {
+            endpoint?.let { ep ->
+                return ep.endpointName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        val a = audio ?: return null
+        if (a.route == CallAudioState.ROUTE_BLUETOOTH && Build.VERSION.SDK_INT >= 28) {
+            val dev = try { a.activeBluetoothDevice } catch (_: SecurityException) { null }
+            return readBtDeviceName(ctx, dev)
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    fun firstAvailableBluetoothName(ctx: Context): String? {
+        if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            return availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+                ?.endpointName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        val a = audio ?: return null
+        if (Build.VERSION.SDK_INT >= 28) {
+            val active = try { a.activeBluetoothDevice } catch (_: SecurityException) { null }
+            readBtDeviceName(ctx, active)?.let { return it }
+            val devices = try { a.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
+            return devices.firstNotNullOfOrNull { readBtDeviceName(ctx, it) }
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    fun buildAudioOptions(ctx: Context): List<AudioOutputOption> {
+        val earpieceLbl = ctx.getString(R.string.earpiece)
+        val wiredLbl = ctx.getString(R.string.wired_headset)
+        val speakerLbl = ctx.getString(R.string.speaker)
+        val btLbl = ctx.getString(R.string.bluetooth)
+        if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            val snapshots = availableEndpoints.mapNotNull { ep ->
+                val kind = kindFromEndpointType(ep.endpointType) ?: return@mapNotNull null
+                AudioEndpointSnapshot(
+                    id = ep.identifier.toString(),
+                    kind = kind,
+                    name = ep.endpointName?.toString().orEmpty()
+                )
+            }
+            if (snapshots.isNotEmpty()) {
+                return CallAudioRoutingPolicy.resolveApi34Options(
+                    endpoints = snapshots,
+                    activeEndpointId = endpoint?.identifier?.toString(),
+                    earpieceLabel = earpieceLbl,
+                    wiredLabel = wiredLbl,
+                    speakerLabel = speakerLbl,
+                    bluetoothFallbackLabel = btLbl
+                )
+            }
+        }
+        val a = audio ?: return emptyList()
+        val btDevices = if (Build.VERSION.SDK_INT >= 28) {
+            val list = try { a.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
+            list.mapNotNull { dev ->
+                val addr = readBtDeviceAddress(dev) ?: return@mapNotNull null
+                LegacyBtDevice(address = addr, name = readBtDeviceName(ctx, dev).orEmpty())
+            }
+        } else emptyList()
+        return CallAudioRoutingPolicy.resolveLegacyOptions(
+            snapshot = LegacyAudioSnapshot(
+                routeMask = a.route,
+                supportedRouteMask = a.supportedRouteMask,
+                bluetoothDevices = btDevices,
+                activeBtAddress = confirmedActiveBtAddress()
+            ),
+            earpieceLabel = earpieceLbl,
+            wiredLabel = wiredLbl,
+            speakerLabel = speakerLbl,
+            bluetoothFallbackLabel = btLbl
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    fun hasWiredHeadset(): Boolean {
+        if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            return availableEndpoints.any { it.kindOrNull() == AudioOutputKind.WIRED_HEADSET }
+        }
+        val a = audio ?: return false
+        return (a.supportedRouteMask and CallAudioState.ROUTE_WIRED_HEADSET) != 0
+    }
+
+    private fun CallEndpoint.kindOrNull(): AudioOutputKind? = kindFromEndpointType(endpointType)
+
+    private fun cancelPendingRouteVerify() {
+        pendingRouteVerify?.let { main.removeCallbacks(it) }
+        pendingRouteVerify = null
+    }
+
+    internal fun resetAudioRoutingFallback(svc: Context?) {
+        activeRouteRequestToken++
+        cancelPendingRouteVerify()
+        activeRouteTarget = null
+        if (usedAudioManagerFallback && svc != null) {
+            usedAudioManagerFallback = false
+            try {
+                val am = svc.getSystemService(AudioManager::class.java) ?: return
+                if (Build.VERSION.SDK_INT >= 31) {
+                    am.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                }
+            } catch (_: Exception) { }
+        } else {
+            usedAudioManagerFallback = false
+        }
+    }
+
+    internal fun onConfirmedRouteUpdated(svc: SahlInCallService) {
+        val target = activeRouteTarget ?: return
+        if (CallAudioRoutingPolicy.matchesTarget(
+                target = target,
+                confirmedKind = confirmedOutputKind(),
+                confirmedEndpointId = confirmedActiveEndpointId(),
+                confirmedBtAddress = confirmedActiveBtAddress()
+            )
+        ) {
+            cancelPendingRouteVerify()
+            activeRouteTarget = null
+        }
+    }
 
     fun cancelBtRecovery(clearBanner: Boolean = true) {
         pendingBtRecovery?.let { main.removeCallbacks(it) }
@@ -220,6 +405,8 @@ object CallManager {
 
     fun resetBtRecoveryForNewCall(call: Call?) {
         cancelBtRecovery()
+        cancelPendingRouteVerify()
+        activeRouteTarget = null
         btRecoveryCall = call
         btRecoveryState = BtCallRecoveryPolicy.onNewCall()
     }
@@ -234,63 +421,310 @@ object CallManager {
         val svc = service ?: return
         if (!hasBluetooth()) return
         val targetId = btRecoveryState.lastBluetoothDeviceId
-        onUserSelectedAudioRoute(CallAudioRoute.BLUETOOTH, targetId)
-        requestBluetoothAudioRoute(svc, targetId)
+        val target = if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            val ep = availableEndpoints.firstOrNull {
+                it.endpointType == CallEndpoint.TYPE_BLUETOOTH &&
+                    targetId != null &&
+                    it.identifier.toString() == targetId
+            } ?: availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
+            AudioRouteTarget(
+                kind = AudioOutputKind.BLUETOOTH,
+                endpointId = ep?.identifier?.toString(),
+                legacyRoute = CallAudioRoutingPolicy.ROUTE_BLUETOOTH,
+                bluetoothAddress = targetId
+            )
+        } else {
+            AudioRouteTarget(
+                kind = AudioOutputKind.BLUETOOTH,
+                endpointId = null,
+                legacyRoute = CallAudioRoutingPolicy.ROUTE_BLUETOOTH,
+                bluetoothAddress = targetId
+            )
+        }
+        routeTo(target)
+    }
+
+    fun routeToOption(option: AudioOutputOption) {
+        val legacyRoute = when (option.kind) {
+            AudioOutputKind.SPEAKER -> CallAudioRoutingPolicy.ROUTE_SPEAKER
+            AudioOutputKind.BLUETOOTH -> CallAudioRoutingPolicy.ROUTE_BLUETOOTH
+            AudioOutputKind.WIRED_HEADSET,
+            AudioOutputKind.EARPIECE -> CallAudioRoutingPolicy.ROUTE_WIRED_OR_EARPIECE
+        }
+        val endpointId = if (Build.VERSION.SDK_INT >= 34 && !option.id.startsWith("legacy:") && !option.id.startsWith("bt:")) {
+            option.id
+        } else null
+        routeTo(
+            AudioRouteTarget(
+                kind = option.kind,
+                endpointId = endpointId,
+                legacyRoute = legacyRoute,
+                bluetoothAddress = option.bluetoothAddress
+            )
+        )
+    }
+
+    fun routeToKind(kind: AudioOutputKind) {
+        val legacyRoute = when (kind) {
+            AudioOutputKind.SPEAKER -> CallAudioRoutingPolicy.ROUTE_SPEAKER
+            AudioOutputKind.BLUETOOTH -> CallAudioRoutingPolicy.ROUTE_BLUETOOTH
+            AudioOutputKind.WIRED_HEADSET,
+            AudioOutputKind.EARPIECE -> CallAudioRoutingPolicy.ROUTE_WIRED_OR_EARPIECE
+        }
+        val endpointId = if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            when (kind) {
+                AudioOutputKind.WIRED_HEADSET,
+                AudioOutputKind.EARPIECE -> {
+                    availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_WIRED_HEADSET }?.identifier?.toString()
+                        ?: availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_EARPIECE }?.identifier?.toString()
+                }
+                AudioOutputKind.SPEAKER ->
+                    availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER }?.identifier?.toString()
+                AudioOutputKind.BLUETOOTH ->
+                    availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }?.identifier?.toString()
+            }
+        } else null
+        routeTo(
+            AudioRouteTarget(
+                kind = kind,
+                endpointId = endpointId,
+                legacyRoute = legacyRoute,
+                bluetoothAddress = if (kind == AudioOutputKind.BLUETOOTH) btRecoveryState.lastBluetoothDeviceId else null
+            )
+        )
     }
 
     @Suppress("DEPRECATION")
     fun toggleSpeaker() {
-        val svc = service ?: return
-        if (Build.VERSION.SDK_INT >= 34) {
-            val targetType = if (isSpeaker()) CallEndpoint.TYPE_WIRED_HEADSET else CallEndpoint.TYPE_SPEAKER
-            val target = availableEndpoints.firstOrNull { it.endpointType == targetType }
-                ?: if (isSpeaker()) availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_EARPIECE } else null
-            if (target != null) {
-                val route = when (target.endpointType) {
-                    CallEndpoint.TYPE_SPEAKER -> CallAudioRoute.SPEAKER
-                    CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
-                    CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
-                    else -> CallAudioRoute.OTHER
-                }
-                onUserSelectedAudioRoute(route)
-                svc.requestCallEndpointChange(target, svc.mainExecutor) {}
+        val target = if (Build.VERSION.SDK_INT >= 34 && availableEndpoints.isNotEmpty()) {
+            val snapshots = availableEndpoints.mapNotNull { ep ->
+                val kind = kindFromEndpointType(ep.endpointType) ?: return@mapNotNull null
+                AudioEndpointSnapshot(ep.identifier.toString(), kind, ep.endpointName?.toString().orEmpty())
             }
+            CallAudioRoutingPolicy.resolveDirectToggleTargetApi34(snapshots, confirmedOutputKind())
         } else {
-            val route = audio?.route ?: CallAudioState.ROUTE_EARPIECE
-            val toSpeaker = route != CallAudioState.ROUTE_SPEAKER
-            onUserSelectedAudioRoute(if (toSpeaker) CallAudioRoute.SPEAKER else CallAudioRoute.EARPIECE)
-            svc.setAudioRoute(if (toSpeaker) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+            val a = audio
+            CallAudioRoutingPolicy.resolveDirectToggleTargetLegacy(
+                LegacyAudioSnapshot(
+                    routeMask = a?.route ?: CallAudioState.ROUTE_EARPIECE,
+                    supportedRouteMask = a?.supportedRouteMask ?: CallAudioState.ROUTE_WIRED_OR_EARPIECE
+                )
+            )
         }
+        routeTo(target)
     }
 
     @Suppress("DEPRECATION")
     fun toggleBluetooth() {
-        val svc = service ?: return
-        if (Build.VERSION.SDK_INT >= 34) {
-            val target = if (isBluetooth()) {
-                availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_WIRED_HEADSET || it.endpointType == CallEndpoint.TYPE_EARPIECE }
-            } else {
-                availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
-            }
-            if (target != null) {
-                val route = when (target.endpointType) {
-                    CallEndpoint.TYPE_BLUETOOTH -> CallAudioRoute.BLUETOOTH
-                    CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
-                    CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
-                    else -> CallAudioRoute.OTHER
-                }
-                val btId = if (route == CallAudioRoute.BLUETOOTH) target.identifier.toString() else null
-                onUserSelectedAudioRoute(route, btId)
-                svc.requestCallEndpointChange(target, svc.mainExecutor) {}
-            }
+        if (isBluetooth()) {
+            routeToKind(if (audio != null && (audio!!.supportedRouteMask and CallAudioState.ROUTE_WIRED_HEADSET) != 0) AudioOutputKind.WIRED_HEADSET else AudioOutputKind.EARPIECE)
         } else {
-            val route = audio?.route ?: 0
-            val toBt = route != CallAudioState.ROUTE_BLUETOOTH
-            onUserSelectedAudioRoute(if (toBt) CallAudioRoute.BLUETOOTH else CallAudioRoute.EARPIECE)
-            if (toBt) {
-                requestBluetoothAudioRoute(svc, btRecoveryState.lastBluetoothDeviceId)
+            reconnectBluetoothNow()
+        }
+    }
+
+    fun routeTo(target: AudioRouteTarget) {
+        val svc = service ?: return
+        val btId = if (target.kind == AudioOutputKind.BLUETOOTH) (target.endpointId ?: target.bluetoothAddress) else null
+        onUserSelectedAudioRoute(CallAudioRoutingPolicy.toBtPolicyRoute(target.kind), btId)
+
+        val token = ++activeRouteRequestToken
+        cancelPendingRouteVerify()
+        activeRouteTarget = target
+        val step = CallAudioRoutingPolicy.initialStep(
+            sdkInt = Build.VERSION.SDK_INT,
+            hasEndpoint = Build.VERSION.SDK_INT >= 34 && target.endpointId != null &&
+                availableEndpoints.any { it.identifier.toString() == target.endpointId }
+        )
+        executeRouteStep(svc, target, step, token)
+    }
+
+    private fun scheduleRouteVerify(
+        svc: SahlInCallService,
+        target: AudioRouteTarget,
+        currentStep: AudioFallbackStep,
+        token: Int
+    ) {
+        cancelPendingRouteVerify()
+        val verify = Runnable {
+            pendingRouteVerify = null
+            if (service !== svc || token != activeRouteRequestToken || primary() == null) return@Runnable
+            val matched = CallAudioRoutingPolicy.matchesTarget(
+                target = target,
+                confirmedKind = confirmedOutputKind(),
+                confirmedEndpointId = confirmedActiveEndpointId(),
+                confirmedBtAddress = confirmedActiveBtAddress()
+            )
+            if (matched) {
+                activeRouteTarget = null
+                return@Runnable
+            }
+            val next = CallAudioRoutingPolicy.resolveFallbackStep(
+                sdkInt = Build.VERSION.SDK_INT,
+                currentStep = currentStep,
+                confirmedMatchesTarget = false
+            )
+            if (next != AudioFallbackStep.NONE) {
+                executeRouteStep(svc, target, next, token)
             } else {
-                svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+                activeRouteTarget = null
+            }
+        }
+        pendingRouteVerify = verify
+        main.postDelayed(verify, ROUTE_VERIFY_DELAY_MS)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun executeRouteStep(
+        svc: SahlInCallService,
+        target: AudioRouteTarget,
+        step: AudioFallbackStep,
+        token: Int
+    ) {
+        if (service !== svc || token != activeRouteRequestToken) return
+        when (step) {
+            AudioFallbackStep.REQUEST_ENDPOINT -> {
+                if (Build.VERSION.SDK_INT < 34) {
+                    executeRouteStep(svc, target, AudioFallbackStep.LEGACY_SET_AUDIO_ROUTE, token)
+                    return
+                }
+                val ep = availableEndpoints.firstOrNull { it.identifier.toString() == target.endpointId }
+                if (ep == null) {
+                    val next = CallAudioRoutingPolicy.resolveFallbackStep(Build.VERSION.SDK_INT, step, false)
+                    executeRouteStep(svc, target, next, token)
+                    return
+                }
+                try {
+                    svc.requestCallEndpointChange(
+                        ep,
+                        svc.mainExecutor,
+                        object : android.os.OutcomeReceiver<Void, android.telecom.CallEndpointException> {
+                            override fun onResult(result: Void?) {
+                                main.post {
+                                    if (service === svc && token == activeRouteRequestToken && activeRouteTarget != null) {
+                                        scheduleRouteVerify(svc, target, step, token)
+                                    }
+                                }
+                            }
+                            override fun onError(error: android.telecom.CallEndpointException) {
+                                main.post {
+                                    if (service === svc && token == activeRouteRequestToken) {
+                                        val next = CallAudioRoutingPolicy.resolveFallbackStep(Build.VERSION.SDK_INT, step, false)
+                                        executeRouteStep(svc, target, next, token)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    scheduleRouteVerify(svc, target, step, token)
+                } catch (_: Exception) {
+                    val next = CallAudioRoutingPolicy.resolveFallbackStep(Build.VERSION.SDK_INT, step, false)
+                    executeRouteStep(svc, target, next, token)
+                }
+            }
+            AudioFallbackStep.LEGACY_SET_AUDIO_ROUTE -> {
+                var dispatched = false
+                if (target.kind == AudioOutputKind.BLUETOOTH && Build.VERSION.SDK_INT >= 28) {
+                    val a = audio
+                    if (a != null) {
+                        val devices = try { a.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
+                        val dev = devices.firstOrNull {
+                            target.bluetoothAddress != null && readBtDeviceAddress(it) == target.bluetoothAddress
+                        } ?: devices.firstOrNull()
+                        if (dev != null) {
+                            try {
+                                svc.requestBluetoothAudio(dev)
+                                dispatched = true
+                            } catch (_: Exception) { }
+                        }
+                    }
+                }
+                if (!dispatched) {
+                    try {
+                        svc.setAudioRoute(target.legacyRoute)
+                        dispatched = true
+                    } catch (_: Exception) { }
+                }
+                if (dispatched) {
+                    scheduleRouteVerify(svc, target, step, token)
+                } else {
+                    val next = CallAudioRoutingPolicy.resolveFallbackStep(Build.VERSION.SDK_INT, step, false)
+                    executeRouteStep(svc, target, next, token)
+                }
+            }
+            AudioFallbackStep.AUDIO_MANAGER_COMM_DEVICE -> {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        val am = svc.getSystemService(AudioManager::class.java)
+                        if (am != null) {
+                            val devices = am.availableCommunicationDevices
+                            val chosen: AudioDeviceInfo? = when (target.kind) {
+                                AudioOutputKind.SPEAKER ->
+                                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                                AudioOutputKind.WIRED_HEADSET ->
+                                    devices.firstOrNull {
+                                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                                AudioOutputKind.EARPIECE ->
+                                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                                AudioOutputKind.BLUETOOTH -> {
+                                    val btCandidates = devices.filter {
+                                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                                    }
+                                    btCandidates.firstOrNull {
+                                        target.bluetoothAddress != null && it.address == target.bluetoothAddress
+                                    } ?: btCandidates.firstOrNull()
+                                }
+                            }
+                            if (chosen != null) {
+                                if (am.setCommunicationDevice(chosen)) {
+                                    usedAudioManagerFallback = true
+                                }
+                            } else if (target.kind == AudioOutputKind.EARPIECE) {
+                                am.clearCommunicationDevice()
+                                usedAudioManagerFallback = false
+                            }
+                        }
+                    } catch (_: Exception) { }
+                }
+                activeRouteTarget = null
+            }
+            AudioFallbackStep.AUDIO_MANAGER_SPEAKERPHONE -> {
+                try {
+                    val am = svc.getSystemService(AudioManager::class.java)
+                    if (am != null) {
+                        when (target.kind) {
+                            AudioOutputKind.SPEAKER -> {
+                                if (am.isBluetoothScoOn) am.stopBluetoothSco()
+                                am.isSpeakerphoneOn = true
+                                usedAudioManagerFallback = true
+                            }
+                            AudioOutputKind.BLUETOOTH -> {
+                                am.isSpeakerphoneOn = false
+                                try {
+                                    am.startBluetoothSco()
+                                    am.isBluetoothScoOn = true
+                                    usedAudioManagerFallback = true
+                                } catch (_: Exception) { }
+                            }
+                            AudioOutputKind.WIRED_HEADSET,
+                            AudioOutputKind.EARPIECE -> {
+                                if (am.isBluetoothScoOn) {
+                                    try { am.stopBluetoothSco(); am.isBluetoothScoOn = false } catch (_: Exception) { }
+                                }
+                                am.isSpeakerphoneOn = false
+                                usedAudioManagerFallback = false
+                            }
+                        }
+                    }
+                } catch (_: Exception) { }
+                activeRouteTarget = null
+            }
+            AudioFallbackStep.NONE -> {
+                activeRouteTarget = null
             }
         }
     }
@@ -577,6 +1011,7 @@ class SahlInCallService : InCallService() {
         synchronized(CallManager.optimisticRecorded) { CallManager.optimisticRecorded.remove(call) }
         if (CallManager.primary() == null) {
             CallManager.resetBtRecoveryForNewCall(null)
+            CallManager.resetAudioRoutingFallback(this)
         }
         Notifs.update(this)
         CallManager.changed()
@@ -586,7 +1021,8 @@ class SahlInCallService : InCallService() {
     @Deprecated("Deprecated in API 34")
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         CallManager.audio = audioState
-        if (Build.VERSION.SDK_INT < 34) {
+        CallManager.onConfirmedRouteUpdated(this)
+        if (Build.VERSION.SDK_INT < 34 || CallManager.endpoint == null) {
             CallManager.evaluateBtRecovery(this)
         }
         CallManager.changed()
@@ -594,6 +1030,7 @@ class SahlInCallService : InCallService() {
 
     override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
         CallManager.endpoint = callEndpoint
+        CallManager.onConfirmedRouteUpdated(this)
         CallManager.evaluateBtRecovery(this)
         CallManager.changed()
     }
@@ -622,6 +1059,7 @@ class SahlInCallService : InCallService() {
     private fun cleanup() {
         if (CallManager.service === this) {
             CallManager.resetBtRecoveryForNewCall(null)
+            CallManager.resetAudioRoutingFallback(this)
             CallManager.service = null
             CallManager.audio = null
             CallManager.endpoint = null
@@ -789,5 +1227,11 @@ object Dialer {
         }
     }
 
-    fun isDefault(c: Context) = c.getSystemService(TelecomManager::class.java)?.defaultDialerPackage == c.packageName
+    fun isDefault(c: Context): Boolean {
+        val tm = c.getSystemService(TelecomManager::class.java)
+        if (tm?.defaultDialerPackage == c.packageName) return true
+        return Build.VERSION.SDK_INT >= 29 &&
+            c.getSystemService(android.app.role.RoleManager::class.java)
+                ?.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER) == true
+    }
 }

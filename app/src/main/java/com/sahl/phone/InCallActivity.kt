@@ -126,6 +126,7 @@ class InCallActivity : SahlActivity() {
     private var latestCallerFacts: CallerFacts? = null
     private var latestCallerNote: String? = null
     private var lastAppliedPlan: CallScreenLayoutPlan? = null
+    private var audioSheetDialog: android.app.Dialog? = null
     private var previewMode = false
     private var previewRinging = false
     private var previewMuted = false
@@ -1056,143 +1057,176 @@ class InCallActivity : SahlActivity() {
         }
     }
 
-    // ---------- Audio route helpers (reads existing CallManager state) ----------
+    // ---------- Audio route helpers (strictly bound to confirmed CallManager state) ----------
 
-    private fun earpieceLabel(): String = if (rtl) "سماعة الأذن" else "Earpiece"
-    private fun headsetLabel(): String = if (rtl) "سماعة سلكية" else "Headset"
+    private fun confirmedAudioUiState(): ConfirmedAudioState =
+        CallAudioRoutingPolicy.resolveConfirmedState(
+            kind = CallManager.confirmedOutputKind(),
+            activeName = CallManager.activeOutputName(this),
+            earpieceLabel = getString(R.string.earpiece),
+            wiredLabel = getString(R.string.wired_headset),
+            speakerLabel = getString(R.string.speaker),
+            bluetoothFallbackLabel = getString(R.string.bluetooth)
+        )
 
-    @Suppress("DEPRECATION")
-    private fun currentAudioLabel(): String {
-        if (Build.VERSION.SDK_INT >= 34) {
-            val ep = CallManager.endpoint
-            return when (ep?.endpointType) {
-                CallEndpoint.TYPE_SPEAKER -> getString(R.string.speaker)
-                CallEndpoint.TYPE_BLUETOOTH -> ep.endpointName.toString().takeIf { it.isNotBlank() } ?: getString(R.string.bluetooth)
-                CallEndpoint.TYPE_WIRED_HEADSET -> ep.endpointName.toString().takeIf { it.isNotBlank() } ?: headsetLabel()
-                else -> earpieceLabel()
-            }
-        }
-        val a = CallManager.audio
-        return when (a?.route) {
-            CallAudioState.ROUTE_SPEAKER -> getString(R.string.speaker)
-            CallAudioState.ROUTE_BLUETOOTH -> {
-                val btName = if (Build.VERSION.SDK_INT >= 28) {
-                    try { bluetoothDeviceName(a.activeBluetoothDevice) } catch (_: SecurityException) { null }
-                } else null
-                btName ?: getString(R.string.bluetooth)
-            }
-            CallAudioState.ROUTE_WIRED_HEADSET -> headsetLabel()
-            else -> earpieceLabel()
-        }
+    private fun currentAudioLabel(): String = confirmedAudioUiState().activeLabel
+
+    private fun audioIconForKind(kind: AudioOutputKind): Int = when (kind) {
+        AudioOutputKind.BLUETOOTH -> R.drawable.ic_bluetooth
+        AudioOutputKind.WIRED_HEADSET -> R.drawable.ic_headset
+        AudioOutputKind.SPEAKER,
+        AudioOutputKind.EARPIECE -> R.drawable.ic_volume
     }
 
-    private fun bluetoothDeviceName(device: android.bluetooth.BluetoothDevice?): String? {
-        if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
-        return try { device?.name?.takeIf { it.isNotBlank() } } catch (_: SecurityException) { null }
-    }
+    private fun currentAudioIcon(): Int = audioIconForKind(CallManager.confirmedOutputKind())
 
-    private fun currentAudioIcon(): Int = if (CallManager.isBluetooth()) R.drawable.ic_bluetooth else R.drawable.ic_volume
-
-    @Suppress("DEPRECATION")
     private fun onAudioPressed() {
-        val svc = CallManager.service ?: return
-        if (Build.VERSION.SDK_INT >= 34) {
-            val eps = CallManager.availableEndpoints
-            if (!CallManager.hasBluetooth() && eps.size <= 2) {
-                CallManager.toggleSpeaker()
-                return
-            }
-            if (eps.isEmpty()) {
-                CallManager.toggleSpeaker()
-                return
-            }
-            val labels = eps.map { ep ->
-                when (ep.endpointType) {
-                    CallEndpoint.TYPE_SPEAKER -> getString(R.string.speaker)
-                    CallEndpoint.TYPE_EARPIECE -> earpieceLabel()
-                    CallEndpoint.TYPE_WIRED_HEADSET -> ep.endpointName.toString().takeIf { it.isNotBlank() } ?: headsetLabel()
-                    CallEndpoint.TYPE_BLUETOOTH -> ep.endpointName.toString().takeIf { it.isNotBlank() } ?: getString(R.string.bluetooth)
-                    else -> ep.endpointName.toString().takeIf { it.isNotBlank() } ?: getString(R.string.speaker)
-                }
-            }
-            val currentId = CallManager.endpoint?.identifier
-            val selected = eps.indexOfFirst { it.identifier == currentId }
-            sahlChoiceSheet(currentAudioLabel(), labels, selected) { idx ->
-                val target = eps.getOrNull(idx) ?: return@sahlChoiceSheet
-                val route = when (target.endpointType) {
-                    CallEndpoint.TYPE_BLUETOOTH -> CallAudioRoute.BLUETOOTH
-                    CallEndpoint.TYPE_SPEAKER -> CallAudioRoute.SPEAKER
-                    CallEndpoint.TYPE_WIRED_HEADSET -> CallAudioRoute.WIRED_HEADSET
-                    CallEndpoint.TYPE_EARPIECE -> CallAudioRoute.EARPIECE
-                    else -> CallAudioRoute.OTHER
-                }
-                val btId = if (route == CallAudioRoute.BLUETOOTH) target.identifier.toString() else null
-                CallManager.onUserSelectedAudioRoute(route, btId)
-                svc.requestCallEndpointChange(target, svc.mainExecutor) {}
-            }
-            return
-        }
-
-        val audio = CallManager.audio
-        if (!CallManager.hasBluetooth() || audio == null) {
+        val btCount = CallManager.confirmedBluetoothDevicesCount()
+        if (!CallAudioRoutingPolicy.shouldOpenPicker(btCount)) {
             CallManager.toggleSpeaker()
             return
         }
-        val labels = ArrayList<String>()
-        val actions = ArrayList<() -> Unit>()
-        var selected = -1
-
-        val hasWired = (audio.supportedRouteMask and CallAudioState.ROUTE_WIRED_HEADSET) != 0
-        labels.add(if (hasWired) headsetLabel() else earpieceLabel())
-        if (audio.route == CallAudioState.ROUTE_EARPIECE || audio.route == CallAudioState.ROUTE_WIRED_HEADSET) {
-            selected = labels.lastIndex
+        val options = CallManager.buildAudioOptions(this)
+        if (options.isEmpty()) {
+            CallManager.toggleSpeaker()
+            return
         }
-        actions.add {
-            CallManager.onUserSelectedAudioRoute(if (hasWired) CallAudioRoute.WIRED_HEADSET else CallAudioRoute.EARPIECE)
-            svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+        showAudioOutputSheet(options) { option ->
+            CallManager.routeToOption(option)
+        }
+    }
+
+    /**
+     * Sahl-styled dark emerald/gold audio output picker bottom sheet (#091E18 / #0E2A22 / #E5BC54).
+     * Uses Thmanyah font, vector icons (zero emoji/Unicode chrome), edge-to-edge insets, and RTL parity.
+     */
+    private fun showAudioOutputSheet(
+        options: List<AudioOutputOption>,
+        onPick: (AudioOutputOption) -> Unit
+    ) {
+        audioSheetDialog?.dismiss()
+        val sheetBgColor = 0xFF091E18.toInt()
+        val rowBgColor = 0xFF0E2A22.toInt()
+        val rowSelectedBgColor = 0xFF143A2F.toInt()
+        val goldColor = 0xFFE5BC54.toInt()
+        val subtleStroke = 0x2EFFFFFF
+
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+
+        val r = 26f * dp
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(sheetBgColor)
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(px(1), 0x55E5BC54)
+            }
+            setPadding(px(16), px(10), px(16), px(16))
         }
 
-        labels.add(getString(R.string.speaker))
-        if (audio.route == CallAudioState.ROUTE_SPEAKER) selected = labels.lastIndex
-        actions.add {
-            CallManager.onUserSelectedAudioRoute(CallAudioRoute.SPEAKER)
-            svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
-        }
+        // Drag handle
+        box.addView(
+            View(this).apply { background = round(0x44E5BC54, 3f) },
+            LinearLayout.LayoutParams(px(38), px(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = px(12)
+            }
+        )
 
-        val btDevices = if (Build.VERSION.SDK_INT >= 28) {
-            try { audio.supportedBluetoothDevices.toList() } catch (_: SecurityException) { emptyList() }
-        } else emptyList()
+        // Header
+        box.addView(
+            text(getString(R.string.audio_output), 18f, goldColor, true).apply {
+                setPadding(px(6), px(2), px(6), px(12))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+        )
 
-        if (btDevices.isNotEmpty() && Build.VERSION.SDK_INT >= 28) {
-            val activeDev = try { audio.activeBluetoothDevice } catch (_: SecurityException) { null }
-            for (dev in btDevices) {
-                val devName = bluetoothDeviceName(dev)
-                    ?: getString(R.string.bluetooth)
-                labels.add(devName)
-                if (audio.route == CallAudioState.ROUTE_BLUETOOTH && activeDev?.address == dev.address) {
-                    selected = labels.lastIndex
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (option in options) {
+            val selected = option.isSelected
+            val rowBg = round(
+                if (selected) rowSelectedBgColor else rowBgColor,
+                16f,
+                if (selected) goldColor else subtleStroke
+            ).apply {
+                if (selected) setStroke((1.5f * dp).toInt().coerceAtLeast(1), goldColor)
+            }
+            val rowMask = round(0xFF000000.toInt(), 16f)
+            val rowIconRes = when (option.kind) {
+                AudioOutputKind.SPEAKER -> R.drawable.ic_volume
+                AudioOutputKind.WIRED_HEADSET -> R.drawable.ic_headset
+                AudioOutputKind.BLUETOOTH -> R.drawable.ic_bluetooth
+                AudioOutputKind.EARPIECE -> R.drawable.ic_call
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = RippleDrawable(ColorStateList.valueOf(0x33E5BC54), rowBg, rowMask)
+                setPadding(px(14), px(13), px(14), px(13))
+                isClickable = true
+                isFocusable = true
+                addView(
+                    FrameLayout(this@InCallActivity).apply {
+                        background = oval(if (selected) 0x33E5BC54 else 0x1AFFFFFF)
+                        addView(
+                            icon(rowIconRes, if (selected) goldColor else white, 20),
+                            FrameLayout.LayoutParams(px(20), px(20), Gravity.CENTER)
+                        )
+                    },
+                    LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(12) }
+                )
+                addView(
+                    text(option.label, 15.5f, if (selected) goldColor else white, selected).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f)
+                )
+                if (selected) {
+                    addView(
+                        icon(R.drawable.ic_check, goldColor, 20),
+                        LinearLayout.LayoutParams(px(20), px(20)).apply { marginStart = px(10) }
+                    )
                 }
-                actions.add {
-                    val addr = try { dev.address } catch (_: SecurityException) { null }
-                    CallManager.onUserSelectedAudioRoute(CallAudioRoute.BLUETOOTH, addr)
-                    try { svc.requestBluetoothAudio(dev) } catch (_: Exception) {
-                        svc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
-                    }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    dialog.dismiss()
+                    onPick(option)
                 }
             }
-        } else {
-            labels.add(getString(R.string.bluetooth))
-            if (audio.route == CallAudioState.ROUTE_BLUETOOTH) selected = labels.lastIndex
-            actions.add {
-                CallManager.onUserSelectedAudioRoute(CallAudioRoute.BLUETOOTH)
-                svc.setAudioRoute(CallAudioState.ROUTE_BLUETOOTH)
-            }
+            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
         }
 
-        sahlChoiceSheet(currentAudioLabel(), labels, selected) { idx ->
-            actions.getOrNull(idx)?.invoke()
+        val maxListHeight = (resources.displayMetrics.heightPixels * 0.55f).toInt()
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(list)
         }
+        box.addView(
+            scroll,
+            if (options.size > 6) LinearLayout.LayoutParams(-1, maxListHeight)
+            else LinearLayout.LayoutParams(-1, -2)
+        )
+
+        dialog.setContentView(box)
+        dialog.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false)
+            }
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        applySheetInsets(box, px(16))
+        dialog.setOnDismissListener {
+            if (audioSheetDialog === dialog) audioSheetDialog = null
+        }
+        audioSheetDialog = dialog
+        dialog.show()
+        box.requestApplyInsets()
     }
 
     // ---------- Active SIM badge helper ----------
@@ -1310,17 +1344,22 @@ class InCallActivity : SahlActivity() {
     private fun previewAudioLabel(): String = when (previewAudioRoute) {
         1 -> getString(R.string.speaker)
         2 -> if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
-        else -> earpieceLabel()
+        else -> getString(R.string.earpiece)
     }
 
     private fun openPreviewAudioPicker() {
-        val routes = listOf(
-            earpieceLabel(),
-            getString(R.string.speaker),
-            if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
+        val btLabel = if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
+        val options = listOf(
+            AudioOutputOption("p:ear", AudioOutputKind.EARPIECE, getString(R.string.earpiece), previewAudioRoute == 0),
+            AudioOutputOption("p:spk", AudioOutputKind.SPEAKER, getString(R.string.speaker), previewAudioRoute == 1),
+            AudioOutputOption("p:bt", AudioOutputKind.BLUETOOTH, btLabel, previewAudioRoute == 2)
         )
-        sahlChoiceSheet(previewAudioLabel(), routes, previewAudioRoute) { idx ->
-            previewAudioRoute = idx
+        showAudioOutputSheet(options) { picked ->
+            previewAudioRoute = when (picked.kind) {
+                AudioOutputKind.SPEAKER -> 1
+                AudioOutputKind.BLUETOOTH -> 2
+                AudioOutputKind.EARPIECE, AudioOutputKind.WIRED_HEADSET -> 0
+            }
             renderPreview()
         }
     }
@@ -1453,6 +1492,8 @@ class InCallActivity : SahlActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        audioSheetDialog?.dismiss()
+        audioSheetDialog = null
         if (!previewMode) {
             CallManager.listeners.remove(listener)
             prox?.release()
@@ -1529,13 +1570,14 @@ class InCallActivity : SahlActivity() {
             chooseSim(call)
         }
 
-        // Update 3x2 action grid states
+        // Update 3x2 action grid states (audio button strictly bound to confirmed system state)
+        val audioUi = confirmedAudioUiState()
         setTileState("mute", CallManager.isMuted())
         setTileState(
             "audio",
-            CallManager.isSpeaker() || CallManager.isBluetooth(),
-            iconRes = currentAudioIcon(),
-            labelText = currentAudioLabel()
+            audioUi.isActiveHighlight,
+            iconRes = audioIconForKind(audioUi.kind),
+            labelText = audioUi.activeLabel
         )
         setTileState("pad", padBox.visibility == View.VISIBLE)
         setTileState("hold", st == Call.STATE_HOLDING)
@@ -1941,17 +1983,7 @@ class InCallActivity : SahlActivity() {
                 btDeviceName = if (rtl) "بلوتوث تجريبي" else "Bluetooth Demo"
             )
         } else {
-            val btName = if (CallManager.hasBluetooth()) {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    CallManager.availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_BLUETOOTH }
-                        ?.endpointName?.toString()?.takeIf { it.isNotBlank() }
-                } else {
-                    val a = CallManager.audio
-                    if (a != null && Build.VERSION.SDK_INT >= 28) {
-                        try { bluetoothDeviceName(a.activeBluetoothDevice) } catch (_: SecurityException) { null }
-                    } else null
-                }
-            } else null
+            val btName = if (CallManager.hasBluetooth()) CallManager.firstAvailableBluetoothName(this) else null
             CallScreenLayoutPolicy.computeAudioRouteState(
                 isSpeaker = CallManager.isSpeaker(),
                 isBluetooth = CallManager.isBluetooth(),
@@ -1969,7 +2001,6 @@ class InCallActivity : SahlActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun selectAudioRoute(tab: CallAudioRouteTab) {
         if (previewMode) {
             previewAudioRoute = when (tab) {
@@ -1980,41 +2011,23 @@ class InCallActivity : SahlActivity() {
             renderPreview()
             return
         }
-        val svc = CallManager.service ?: return
         when (tab) {
             CallAudioRouteTab.PHONE -> {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    val target = CallManager.availableEndpoints.firstOrNull {
-                        it.endpointType == CallEndpoint.TYPE_WIRED_HEADSET || it.endpointType == CallEndpoint.TYPE_EARPIECE
-                    }
-                    if (target != null) {
-                        val route = if (target.endpointType == CallEndpoint.TYPE_WIRED_HEADSET) {
-                            CallAudioRoute.WIRED_HEADSET
-                        } else {
-                            CallAudioRoute.EARPIECE
-                        }
-                        CallManager.onUserSelectedAudioRoute(route)
-                        svc.requestCallEndpointChange(target, svc.mainExecutor) {}
-                    }
-                } else {
-                    val hasWired = ((CallManager.audio?.supportedRouteMask ?: 0) and CallAudioState.ROUTE_WIRED_HEADSET) != 0
-                    CallManager.onUserSelectedAudioRoute(if (hasWired) CallAudioRoute.WIRED_HEADSET else CallAudioRoute.EARPIECE)
-                    svc.setAudioRoute(CallAudioState.ROUTE_WIRED_OR_EARPIECE)
-                }
+                CallManager.routeToKind(
+                    if (CallManager.hasWiredHeadset()) AudioOutputKind.WIRED_HEADSET else AudioOutputKind.EARPIECE
+                )
             }
             CallAudioRouteTab.SPEAKER -> {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    val target = CallManager.availableEndpoints.firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER }
-                    if (target != null) {
-                        CallManager.onUserSelectedAudioRoute(CallAudioRoute.SPEAKER)
-                        svc.requestCallEndpointChange(target, svc.mainExecutor) {}
-                    }
-                } else {
-                    CallManager.onUserSelectedAudioRoute(CallAudioRoute.SPEAKER)
-                    svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
-                }
+                CallManager.routeToKind(AudioOutputKind.SPEAKER)
             }
             CallAudioRouteTab.BLUETOOTH -> {
+                if (CallManager.confirmedBluetoothDevicesCount() > 1) {
+                    val options = CallManager.buildAudioOptions(this)
+                    if (options.isNotEmpty()) {
+                        showAudioOutputSheet(options) { CallManager.routeToOption(it) }
+                        return
+                    }
+                }
                 CallManager.reconnectBluetoothNow()
             }
         }
