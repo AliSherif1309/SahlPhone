@@ -39,7 +39,13 @@ class CallDetailActivity : SahlActivity() {
 
     private data class Row(val id: Long, val type: Int, val date: Long, val duration: Long)
     private data class DisplayRow(val row: Row, val dayHeader: String?, val note: String?)
-    private data class Loaded(val who: Caller, val facts: CallerFacts, val rows: List<Row>, val ref: Pair<Long, String>?)
+    private data class Loaded(
+        val who: Caller,
+        val facts: CallerFacts,
+        val rows: List<Row>,
+        val ref: Pair<Long, String>?,
+        val notesById: Map<Long, String>
+    )
 
     private var dateFilter = 0          // 0 any · 1 today · 2 yesterday · 3 last 7 days · 4 last 30 days · 5 picked day
     private var pickedDay: LocalDate? = null
@@ -120,11 +126,19 @@ class CallDetailActivity : SahlActivity() {
                     }
                 }
             } catch (e: Exception) { }
+            val targets = rows.map {
+                CallNoteTarget(callLogIds = listOf(it.id), number = number, callTimestamp = it.date, allowBackfill = true)
+            }
+            val resolved = CallNotes.resolveForTargets(this, targets, backfill = true)
+            val notesById = HashMap<Long, String>(resolved.size)
+            for ((idx, entry) in resolved) {
+                notesById[rows[idx].id] = entry.text
+            }
             if (who.name == null && cachedName != null) {
                 Lookup.remember(this, number, cachedName)
                 who = Lookup.caller(this, number)
             }
-            runOnUiThread { build(who, facts, rows, ref) }
+            runOnUiThread { build(who, facts, rows, ref, notesById) }
         }.start()
     }
 
@@ -141,7 +155,7 @@ class CallDetailActivity : SahlActivity() {
         }
     }
 
-    private fun rebuild() { last?.let { build(it.who, it.facts, it.rows, it.ref) } }
+    private fun rebuild() { last?.let { build(it.who, it.facts, it.rows, it.ref, it.notesById) } }
 
     private fun borderedCard(): LinearLayout = card().apply {
         background = round(col(R.color.card), 22f, col(R.color.line))
@@ -185,8 +199,14 @@ class CallDetailActivity : SahlActivity() {
         }
     }
 
-    private fun build(who: Caller, facts: CallerFacts, allRows: List<Row>, ref: Pair<Long, String>?) {
-        last = Loaded(who, facts, allRows, ref)
+    private fun build(
+        who: Caller,
+        facts: CallerFacts,
+        allRows: List<Row>,
+        ref: Pair<Long, String>?,
+        notesById: Map<Long, String>
+    ) {
+        last = Loaded(who, facts, allRows, ref, notesById)
 
         // Top app bar
         headerSlot.removeAllViews()
@@ -288,9 +308,12 @@ class CallDetailActivity : SahlActivity() {
             })
         }
         addActionPill(actionPill(R.drawable.ic_note, getString(R.string.note), PillStyle.TONAL) {
-            val targetDate = (rows.firstOrNull { it.duration > 0 } ?: rows.firstOrNull() ?: allRows.firstOrNull())?.date
-                ?: System.currentTimeMillis()
-            editNote(targetDate)
+            val target = rows.firstOrNull { it.duration > 0 } ?: rows.firstOrNull() ?: allRows.firstOrNull()
+            editNote(
+                date = target?.date ?: System.currentTimeMillis(),
+                callLogId = target?.id,
+                knownNote = target?.let { notesById[it.id] }
+            )
         })
         addActionPill(actionPill(R.drawable.ic_share, if (rtl) "تصدير CSV" else "Export CSV", PillStyle.OUTLINED) {
             exportCsv()
@@ -363,7 +386,7 @@ class CallDetailActivity : SahlActivity() {
         for (r in rows) {
             val day = Instant.ofEpochMilli(r.date).atZone(ZoneId.systemDefault()).toLocalDate()
             val dayHdr = if (day != lastDay) { lastDay = day; dayLabel(day) } else null
-            displayRows.add(DisplayRow(r, dayHdr, CallNotes.get(this, number, r.date)))
+            displayRows.add(DisplayRow(r, dayHdr, notesById[r.id]))
         }
         historyAdapter.submit(displayRows)
 
@@ -397,7 +420,16 @@ class CallDetailActivity : SahlActivity() {
 
         if (intent.getBooleanExtra("addNote", false) && rows.isNotEmpty()) {
             intent.removeExtra("addNote")
-            editNote((rows.firstOrNull { it.duration > 0 } ?: rows.first()).date)
+            val requestedTs = intent.getLongExtra("callTimestamp", 0L)
+            intent.removeExtra("callTimestamp")
+            val target = if (requestedTs > 0L) {
+                rows.minByOrNull { kotlin.math.abs(it.date - requestedTs) }
+                    ?.takeIf { kotlin.math.abs(it.date - requestedTs) <= CallNotesCodec.MATCH_WINDOW_MS }
+                    ?: rows.firstOrNull { it.duration > 0 } ?: rows.first()
+            } else {
+                rows.firstOrNull { it.duration > 0 } ?: rows.first()
+            }
+            editNote(target.date, target.id, notesById[target.id])
         }
     }
 
@@ -411,9 +443,12 @@ class CallDetailActivity : SahlActivity() {
             val typeIcon: ImageView,
             val typeTv: TextView,
             val metaTv: TextView,
+            val noteCard: LinearLayout,
             val noteTv: TextView
         ) {
+            var boundId: Long = 0L
             var boundDate: Long = 0L
+            var boundNote: String? = null
         }
 
         fun submit(newItems: List<DisplayRow>) {
@@ -460,18 +495,34 @@ class CallDetailActivity : SahlActivity() {
                 line.addView(metaTv)
                 rowCard.addView(line, LinearLayout.LayoutParams(-1, -2))
 
-                val noteTv = text("", 13.5f, col(R.color.text)).apply {
-                    background = round(col(R.color.tonal), 12f)
-                    setPadding(px(12), px(7), px(12), px(7))
+                val noteCard = LinearLayout(this@CallDetailActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = round(col(R.color.note_card_bg), 12f, col(R.color.note_card_stroke))
+                    setPaddingRelative(px(10), px(8), px(12), px(8))
+                }.press(12f)
+                val noteIcon = icon(R.drawable.ic_note, col(R.color.note_card_icon), 16)
+                val noteTv = text("", 13.5f, col(R.color.note_card_text)).apply {
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    setPaddingRelative(px(8), 0, px(8), 0)
+                    setLineSpacing(px(2).toFloat(), 1f)
+                    if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = true
                 }
-                rowCard.addView(noteTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+                val editIcon = icon(R.drawable.ic_edit, col(R.color.note_card_icon), 14).apply {
+                    alpha = 0.85f
+                }
+                noteCard.addView(noteIcon)
+                noteCard.addView(noteTv, LinearLayout.LayoutParams(0, -2, 1f))
+                noteCard.addView(editIcon)
+                rowCard.addView(noteCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
 
                 wrap.addView(dayTv, LinearLayout.LayoutParams(-1, -2))
                 wrap.addView(rowCard, LinearLayout.LayoutParams(-1, -2))
 
-                holder = Holder(wrap, dayTv, rowCard, typeIcon, typeTv, metaTv, noteTv)
-                rowCard.setOnClickListener { editNote(holder.boundDate) }
-                noteTv.setOnClickListener { editNote(holder.boundDate) }
+                holder = Holder(wrap, dayTv, rowCard, typeIcon, typeTv, metaTv, noteCard, noteTv)
+                rowCard.setOnClickListener { editNote(holder.boundDate, holder.boundId.takeIf { it > 0L }, holder.boundNote) }
+                noteCard.setOnClickListener { editNote(holder.boundDate, holder.boundId.takeIf { it > 0L }, holder.boundNote) }
                 wrap.tag = holder
                 view = wrap
             } else {
@@ -481,7 +532,9 @@ class CallDetailActivity : SahlActivity() {
 
             val item = items[position]
             val r = item.row
+            holder.boundId = r.id
             holder.boundDate = r.date
+            holder.boundNote = item.note
 
             if (item.dayHeader != null) {
                 holder.dayTv.text = item.dayHeader
@@ -507,18 +560,22 @@ class CallDetailActivity : SahlActivity() {
 
             if (!item.note.isNullOrBlank()) {
                 holder.noteTv.text = item.note
-                holder.noteTv.visibility = View.VISIBLE
+                holder.noteCard.visibility = View.VISIBLE
             } else {
-                holder.noteTv.visibility = View.GONE
+                holder.noteCard.visibility = View.GONE
             }
             return view
         }
     }
 
-    /** Write or change the note for one call. */
-    private fun editNote(date: Long) {
-        sahlNoteDialog(getString(R.string.call_note), CallNotes.get(this, number, date) ?: "", onSave = { txt ->
-            CallNotes.set(this, number, date, txt); load()
+    /** Write or change the note for one call, pre-filling any existing note text. */
+    private fun editNote(date: Long, callLogId: Long? = null, knownNote: String? = null) {
+        val existing = knownNote?.takeIf { it.isNotBlank() }
+            ?: CallNotes.get(this, number, date, callLogId, backfill = true)
+            ?: ""
+        sahlNoteDialog(getString(R.string.call_note), existing, onSave = { txt ->
+            CallNotes.set(this, number, date, txt, callLogId = callLogId)
+            load()
         })
     }
 
@@ -623,7 +680,7 @@ class CallDetailActivity : SahlActivity() {
                             CallLog.Calls.BLOCKED_TYPE -> "Blocked"
                             else -> "Incoming"
                         }
-                        val note = (CallNotes.get(this, number, r.date) ?: "").replace("\"", "\"\"")
+                        val note = (last?.notesById?.get(r.id) ?: CallNotes.get(this, number, r.date, r.id, backfill = false) ?: "").replace("\"", "\"\"")
                         w.write("${z.format(df)},${z.format(tf)},\"${whoName.replace("\"", "\"\"")}\",\"$number\",$t,${r.duration},\"$note\"\n")
                     }
                 }

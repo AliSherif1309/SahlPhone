@@ -19,4 +19,8 @@
     <color name="recents_day_divider">#DCE8E2</color>
     <color name="recents_day_pill_bg">#E0ECE7</color>
     <color name="recents_day_pill_stroke">#C8DDD4</color>
+    <color name="note_card_bg">#E6F1EC</color>
+    <color name="note_card_stroke">#55D4AF37</color>
+    <color name="note_card_icon">#B58D1B</color>
+    <color name="note_card_text">#1B2A26</color>
 </resources>

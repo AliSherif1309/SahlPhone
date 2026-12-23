@@ -88,6 +88,14 @@ class MainActivity : SahlActivity() {
             }
         }
     }
+    private var lastRenderedNotesVersion: Long = -1L
+    private val callNotesListener: () -> Unit = {
+        mainHandler.post {
+            if (!isFinishing && !isDestroyed && tab == 1 && recentFilter != 7) {
+                refreshRecents?.invoke(false)
+            }
+        }
+    }
 
     private val perms = arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE,
         Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG, Manifest.permission.READ_CONTACTS)
@@ -151,10 +159,14 @@ class MainActivity : SahlActivity() {
         if (!crashOpen) updates.check(false)
         registerCallLogObserver()
         RecentsStore.listeners.add(recentsStoreListener)
+        CallNotes.listeners.add(callNotesListener)
         val snap = RecentsStore.snapshot()
         if (snap.isNotEmpty()) recents = snap
         renderTabs(); renderCallBar()
         refreshWeekVisibility?.invoke()
+        if (tab == 1 && recentFilter != 7 && lastRenderedNotesVersion != CallNotes.version) {
+            refreshRecents?.invoke(false)
+        }
         CallManager.listeners.add(callListener)
         content.post { renderBanner(); load() }
         // Opening the app on Recents clears the missed-call notice and badge
@@ -167,6 +179,7 @@ class MainActivity : SahlActivity() {
         mainHandler.removeCallbacks(callLogRefreshRunnable)
         unregisterCallLogObserver()
         RecentsStore.listeners.remove(recentsStoreListener)
+        CallNotes.listeners.remove(callNotesListener)
         CallManager.listeners.remove(callListener)
     }
 
@@ -175,6 +188,7 @@ class MainActivity : SahlActivity() {
         mainHandler.removeCallbacks(callLogRefreshRunnable)
         unregisterCallLogObserver()
         RecentsStore.listeners.remove(recentsStoreListener)
+        CallNotes.listeners.remove(callNotesListener)
         recentsIo.shutdownNow()
         contactsIo.shutdownNow()
     }
@@ -408,6 +422,7 @@ class MainActivity : SahlActivity() {
             } catch (_: Exception) { emptyList() }
             if (recentsGen.get() != gen) return@execute
             val mergedFull = RecentsStore.reconcileWithCallLog(full, isFullSnapshot = true)
+            CallNotes.resolveForRecents(app, mergedFull, backfillSingle = true)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && recentsGen.get() == gen) {
                     applyRecentsList(mergedFull)
@@ -728,9 +743,11 @@ class MainActivity : SahlActivity() {
             addView(stickyPill, FrameLayout.LayoutParams(-1, -2))
         }
 
-        val adapter = RecentsAdapter(filteredRecents()) { day ->
+        val initialPair = filteredRecentsWithNotes()
+        val adapter = RecentsAdapter(initialPair.first, initialPair.second) { day ->
             openCalendarSheet(day)
         }
+        lastRenderedNotesVersion = CallNotes.version
         lv.adapter = adapter
         recentsArea.addView(lv, FrameLayout.LayoutParams(-1, -1))
         recentsArea.addView(stickyWrap, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -850,7 +867,9 @@ class MainActivity : SahlActivity() {
 
         refreshRecents = { force ->
             val prev = adapter.list
-            val next = filteredRecents()
+            val prevNotes = adapter.notes
+            val notesVersion = CallNotes.version
+            val (next, nextNotes) = filteredRecentsWithNotes()
             val headerCount = lv.headerViewsCount
             val firstPos = lv.firstVisiblePosition
             val firstTop = lv.getChildAt(0)?.top ?: 0
@@ -861,8 +880,11 @@ class MainActivity : SahlActivity() {
             } else {
                 topInsertionGuard.onListUpdated(prev, next, listVisible, SystemClock.uptimeMillis())
             }
-            val visualChange = force || !sameRecents(next, prev)
+            val notesChanged = lastRenderedNotesVersion != notesVersion || nextNotes != prevNotes
+            val visualChange = force || !sameRecents(next, prev) || notesChanged
             adapter.list = next
+            adapter.notes = nextNotes
+            lastRenderedNotesVersion = notesVersion
             if (visualChange) adapter.notifyDataSetChanged()
             val isEmpty = next.isEmpty()
             lv.visibility = if (isEmpty) View.GONE else View.VISIBLE
@@ -966,10 +988,14 @@ class MainActivity : SahlActivity() {
 
     private var refreshRecents: ((Boolean) -> Unit)? = null
 
-    /** Recents filtered by chip and by search (name, number or a note you wrote on a call). */
-    private fun filteredRecents(): List<Recent> {
+    /** Recents filtered by chip and by search, paired with their strictly per-call resolved note previews. */
+    private fun filteredRecentsWithNotes(): Pair<List<Recent>, List<String?>> {
         val today = LocalDate.now()
-        val noteAllKeys = if (recentFilter == 3) CallNotes.allKeys(this) else emptySet()
+        val resolvedByIndex = CallNotes.resolveForRecents(this, recents, backfillSingle = false)
+        val paired = ArrayList<Pair<Recent, String?>>(recents.size)
+        for (i in recents.indices) {
+            paired.add(recents[i] to resolvedByIndex[i]?.text)
+        }
         val simMatcher = if (recentFilter == 5 || recentFilter == 6) SimMatcher.fromContext(this) else null
         val unreturnedKeys = if (recentFilter == 2) {
             val latestOut = HashMap<String, Long>()
@@ -983,18 +1009,18 @@ class MainActivity : SahlActivity() {
             }.map { Norm.phoneKey(it.number) }.toSet()
         } else emptySet()
 
-        val base = recents.filter { r ->
+        val base = paired.filter { (r, noteText) ->
             when (recentFilter) {
                 1 -> r.type == CallLog.Calls.MISSED_TYPE || r.type == CallLog.Calls.REJECTED_TYPE
                 2 -> (r.type == CallLog.Calls.MISSED_TYPE || r.type == CallLog.Calls.REJECTED_TYPE) &&
                     r.number.isNotBlank() && Norm.phoneKey(r.number) in unreturnedKeys
-                3 -> r.number.isNotBlank() && Norm.phoneKey(r.number) in noteAllKeys
+                3 -> !noteText.isNullOrBlank()
                 4 -> r.number.isNotBlank() && (Lookup.cachedCaller(r.number)?.let { !it.saved } ?: r.name.isNullOrBlank())
                 5 -> simMatcher?.matchesSlot(0, r.accountId, r.subIds) == true
                 6 -> simMatcher?.matchesSlot(1, r.accountId, r.subIds) == true
                 else -> true
             }
-        }.filter { r ->
+        }.filter { (r, _) ->
             val d = dayOf(r.date)
             when (dateFilter) {
                 1 -> d == today
@@ -1006,14 +1032,19 @@ class MainActivity : SahlActivity() {
             }
         }
         val q = recentQuery.trim()
-        if (q.isEmpty()) return base
-        val words = Norm.text(q).split(' ').filter { it.isNotBlank() }
-        val dq = Norm.digits(q)
-        val noteKeys = CallNotes.numbersMatching(this, q)
-        return base.filter { r ->
-            val name = Norm.text(Lookup.cachedCaller(r.number)?.name ?: r.name ?: "")
-            words.all { name.contains(it) } || (dq.length >= 3 && Norm.digits(r.number).contains(dq)) || Norm.phoneKey(r.number) in noteKeys
+        val finalPairs = if (q.isEmpty()) {
+            base
+        } else {
+            val normQ = Norm.text(q).trim()
+            val words = normQ.split(' ').filter { it.isNotBlank() }
+            val dq = Norm.digits(q)
+            base.filter { (r, noteText) ->
+                val name = Norm.text(Lookup.cachedCaller(r.number)?.name ?: r.name ?: "")
+                val noteMatch = normQ.length >= 2 && !noteText.isNullOrBlank() && Norm.text(noteText).contains(normQ)
+                words.all { name.contains(it) } || (dq.length >= 3 && Norm.digits(r.number).contains(dq)) || noteMatch
+            }
         }
+        return finalPairs.map { it.first } to finalPairs.map { it.second }
     }
 
     private fun buildDayPillView(onTap: () -> Unit): Triple<LinearLayout, TextView, TextView> {
@@ -1293,6 +1324,7 @@ class MainActivity : SahlActivity() {
 
     private inner class RecentsAdapter(
         var list: List<Recent>,
+        var notes: List<String?>,
         private val onDayPillTap: (LocalDate) -> Unit
     ) : BaseAdapter() {
         override fun getCount() = list.size
@@ -1320,6 +1352,8 @@ class MainActivity : SahlActivity() {
             val fallbackIcon: ImageView,
             val title: TextView,
             val sub: TextView,
+            val noteRow: LinearLayout,
+            val noteTv: TextView,
             val trailIcon: ImageView,
             val waBtn: FrameLayout,
             val addBtn: FrameLayout,
@@ -1366,6 +1400,24 @@ class MainActivity : SahlActivity() {
                     textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 }
                 texts.addView(titleTv); texts.addView(subTv)
+                val noteRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = round(col(R.color.note_card_bg), 10f, col(R.color.note_card_stroke))
+                    setPaddingRelative(px(7), px(3), px(8), px(3))
+                    visibility = View.GONE
+                }
+                val noteIcon = icon(R.drawable.ic_note, col(R.color.note_card_icon), 12)
+                val noteTv = text("", 11.5f, col(R.color.note_card_text)).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    setPaddingRelative(px(5), 0, 0, 0)
+                }
+                noteRow.addView(noteIcon)
+                noteRow.addView(noteTv, LinearLayout.LayoutParams(-2, -2))
+                texts.addView(noteRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(4) })
                 row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
                 val trailIcon = icon(R.drawable.ic_arrow_in, col(R.color.ok), 18)
                 row.addView(trailIcon)
@@ -1406,7 +1458,7 @@ class MainActivity : SahlActivity() {
                         }
                     )
                 }
-                h = Holder(headWrap, gregTv, hijriTv, cardWrap, divider, swipe, f, iv, letter, fallbackIcon, titleTv, subTv, trailIcon, waBtn, addBtn, callBtn)
+                h = Holder(headWrap, gregTv, hijriTv, cardWrap, divider, swipe, f, iv, letter, fallbackIcon, titleTv, subTv, noteRow, noteTv, trailIcon, waBtn, addBtn, callBtn)
                 holderRef = h
                 row.setOnClickListener {
                     val num = holderRef.boundRecent?.number ?: ""
@@ -1481,6 +1533,13 @@ class MainActivity : SahlActivity() {
             h.title.text = titleText
             h.title.setTextColor(if (missed) col(R.color.danger) else col(R.color.text))
             h.sub.text = subText
+            val noteText = notes.getOrNull(p)
+            if (!noteText.isNullOrBlank()) {
+                h.noteTv.text = noteText
+                h.noteRow.visibility = View.VISIBLE
+            } else {
+                h.noteRow.visibility = View.GONE
+            }
             h.trailIcon.setImageResource(ic)
             h.trailIcon.imageTintList = ColorStateList.valueOf(color)
 
