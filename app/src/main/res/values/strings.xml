@@ -37,6 +37,9 @@
     <string name="copy">Copy</string>
     <string name="copied">Copied</string>
     <string name="add_contact">Add to contacts</string>
+    <string name="create_new_contact">Create new contact</string>
+    <string name="add_to_existing_contact">Add to existing contact</string>
+    <string name="no_contacts_app">No contacts app found</string>
     <string name="block">Block number</string>
     <string name="blocked_done">Number blocked</string>
     <string name="delete_entry">Delete from recents</string>

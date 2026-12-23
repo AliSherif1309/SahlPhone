@@ -5,7 +5,6 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.ContactsContract
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -72,14 +71,7 @@ class PostCallActivity : SahlActivity() {
         }
         if (!saved) {
             row(R.drawable.ic_person_add, R.string.add_contact) {
-                val i = Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE)
-                    .putExtra(ContactsContract.Intents.Insert.PHONE, number)
-                    .apply {
-                        if (!who.name.isNullOrBlank()) putExtra(ContactsContract.Intents.Insert.NAME, who.name)
-                        try { packageManager.getPackageInfo("com.sahl.contacts", 0); setPackage("com.sahl.contacts") } catch (e: Exception) { }
-                    }
-                try { startActivity(i) } catch (e: Exception) { }
-                finish()
+                sahlSaveContactSheet(number, who.name, onLaunched = { finish() })
             }
         }
         row(R.drawable.ic_whatsapp, R.string.whatsapp) {

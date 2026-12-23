@@ -868,6 +868,139 @@ abstract class SahlActivity : Activity() {
         box.requestApplyInsets()
     }
 
+    /**
+     * Sahl-styled bottom sheet for saving a phone number either as a new contact
+     * or appended to an existing contact. Uses the canonical dark-emerald/gold palette.
+     */
+    fun sahlSaveContactSheet(
+        number: String,
+        name: String? = null,
+        onCancel: () -> Unit = {},
+        onLaunched: () -> Unit = {}
+    ) {
+        val sheetBg = 0xFF091E18.toInt()
+        val cardBg = 0xFF0E2A22.toInt()
+        val gold = 0xFFE5BC54.toInt()
+        val goldHairline = 0x38E5BC54
+        val goldRipple = 0x26E5BC54
+        val badgeBg = 0xFF173A30.toInt()
+        val textPrimary = 0xFFF4F1E8.toInt()
+        val textSecondary = 0xFFADC2BA.toInt()
+        val handleCol = 0xFF34564A.toInt()
+
+        val d = android.app.Dialog(this)
+        var picked = false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sheetBackground(sheetBg, goldHairline)
+            setPadding(px(16), px(10), px(16), px(20))
+        }
+        box.addView(
+            View(this).apply { background = round(handleCol, 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = px(14)
+            }
+        )
+        box.addView(
+            text(getString(R.string.add_contact), 18f, textPrimary, true).apply {
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setPaddingRelative(px(4), 0, px(4), px(2))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+        )
+        val displayNumber = ContactSaveHelper.normalizePhone(number).ifEmpty { number.trim() }
+        val cleanName = name?.trim()?.takeIf { it.isNotEmpty() && it != displayNumber }
+        if (cleanName != null) {
+            box.addView(
+                text(cleanName, 14f, textSecondary).apply {
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    setPaddingRelative(px(4), 0, px(4), px(1))
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+            )
+        }
+        box.addView(
+            text(displayNumber, 14f, gold).apply {
+                textDirection = View.TEXT_DIRECTION_LTR
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setPaddingRelative(px(4), 0, px(4), px(14))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+        )
+
+        fun optionCard(iconRes: Int, labelRes: Int, action: () -> Unit): View {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPaddingRelative(px(14), px(14), px(14), px(14))
+                background = GradientDrawable().apply {
+                    setColor(cardBg)
+                    cornerRadius = 16f * dp
+                    setStroke(px(1).coerceAtLeast(1), goldHairline)
+                }
+                val mask = round(0xFF000000.toInt(), 16f)
+                foreground = RippleDrawable(ColorStateList.valueOf(goldRipple), null, mask)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    picked = true
+                    d.dismiss()
+                    action()
+                    onLaunched()
+                }
+            }
+            val badge = FrameLayout(this).apply {
+                background = oval(badgeBg)
+                addView(
+                    icon(iconRes, gold, 20),
+                    FrameLayout.LayoutParams(px(20), px(20), Gravity.CENTER)
+                )
+            }
+            card.addView(badge, LinearLayout.LayoutParams(px(40), px(40)).apply { marginEnd = px(14) })
+            card.addView(
+                text(getString(labelRes), 16f, textPrimary, true).apply {
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            return card
+        }
+
+        box.addView(
+            optionCard(R.drawable.ic_person_add, R.string.create_new_contact) {
+                ContactSaveHelper.launchSafely(
+                    this,
+                    ContactSaveHelper.createNewContactIntent(number, name),
+                    preferredPackage = ContactSaveHelper.SAHL_CONTACTS_PACKAGE
+                )
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(10) }
+        )
+        box.addView(
+            optionCard(R.drawable.ic_edit, R.string.add_to_existing_contact) {
+                ContactSaveHelper.launchSafely(
+                    this,
+                    ContactSaveHelper.addToExistingContactIntent(number, name)
+                )
+            },
+            LinearLayout.LayoutParams(-1, -2)
+        )
+
+        d.setOnDismissListener { if (!picked) onCancel() }
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { configureBottomSheetWindow(it) }
+        applySheetInsets(box, px(20))
+        d.show()
+        box.requestApplyInsets()
+    }
+
     /** Sahl-styled bottom sheet for adding/editing a call note. */
     fun sahlNoteDialog(
         title: String,
