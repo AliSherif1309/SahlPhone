@@ -13,6 +13,7 @@ class SettingsActivity : SahlActivity() {
     private lateinit var body: LinearLayout
     private var healthSheet: PhoneHealthCheck.SheetHandle? = null
     private var healthBadgeTv: TextView? = null
+    private var defaultDialerContainer: LinearLayout? = null
     private var isAr: Boolean = false
     private var unionContainer: FrameLayout? = null
     private lateinit var updates: AppUpdates
@@ -98,18 +99,10 @@ class SettingsActivity : SahlActivity() {
         general.addView(ccRow)
         addDivider(general)
         general.addView(subLabel(R.string.default_phone))
-        if (Dialer.isDefault(this)) {
-            general.addView(text(getString(R.string.is_default), 14f, col(R.color.emerald), true).apply {
-                setPadding(px(4), px(2), px(4), px(4))
-            })
-        } else {
-            general.addView(text(getString(R.string.make_default), 13.5f, col(R.color.sub)).apply {
-                setPadding(px(4), px(2), px(4), px(8))
-            })
-            general.addView(pillButton(getString(R.string.set_default), PillStyle.PRIMARY) {
-                finish(); startActivity(Intent(this@SettingsActivity, MainActivity::class.java))
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2); bottomMargin = px(4) })
+        defaultDialerContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also {
+            general.addView(it, LinearLayout.LayoutParams(-1, -2))
         }
+        refreshDefaultDialerCard()
 
         addDivider(general)
         val healthBadge = text("", 12f, col(R.color.ok), true).apply {
@@ -308,6 +301,7 @@ class SettingsActivity : SahlActivity() {
     override fun onResume() {
         super.onResume()
         updates.onResume()
+        refreshDefaultDialerCard()
         refreshHealthSummary()
         healthSheet?.refresh()
         unionContainer?.apply {
@@ -325,6 +319,30 @@ class SettingsActivity : SahlActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshHealthSummary()
         healthSheet?.refresh()
+    }
+
+    private fun refreshDefaultDialerCard() {
+        val box = defaultDialerContainer ?: return
+        box.removeAllViews()
+        if (Dialer.isDefault(this)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(4), px(2), px(4), px(4))
+                addView(icon(R.drawable.ic_check, col(R.color.emerald), 18), LinearLayout.LayoutParams(px(18), px(18)).apply {
+                    marginEnd = px(8)
+                })
+                addView(text(getString(R.string.default_dialer_active), 14f, col(R.color.emerald), true))
+            }
+            box.addView(row)
+        } else {
+            box.addView(text(getString(R.string.default_dialer_missing_audio), 13.5f, col(R.color.sub)).apply {
+                setPadding(px(4), px(2), px(4), px(8))
+            })
+            box.addView(pillButton(getString(R.string.set_default), PillStyle.PRIMARY) {
+                PhoneHealthCheck.requestDialerRole(this@SettingsActivity)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2); bottomMargin = px(4) })
+        }
     }
 
     private fun refreshHealthSummary() {
@@ -367,6 +385,7 @@ class SettingsActivity : SahlActivity() {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
         if (req == PhoneHealthCheck.REQ_ROLE_DIALER) {
+            refreshDefaultDialerCard()
             refreshHealthSummary()
             healthSheet?.refresh()
             return

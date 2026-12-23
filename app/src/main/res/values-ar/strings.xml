@@ -264,6 +264,11 @@
     <string name="quick_remind_30m">٣٠ د</string>
     <string name="quick_remind_1h">١ س</string>
     <string name="audio_route_phone">الهاتف</string>
+    <string name="audio_output">مخرج الصوت</string>
+    <string name="earpiece">سماعة الهاتف</string>
+    <string name="wired_headset">سماعة سلكية</string>
+    <string name="default_dialer_missing_audio">عيّن سهل للهاتف كتطبيق افتراضي للتحكم في مكبر الصوت وسماعة الهاتف والبلوتوث أثناء المكالمات.</string>
+    <string name="default_dialer_active">سهل للهاتف هو تطبيق الهاتف الافتراضي</string>
     <string name="last_interaction">آخر تفاعل</string>
     <string name="last_interaction_summary">%1$s · %2$s</string>
     <string name="tap_to_edit_note">اضغط لإضافة ملاحظة</string>
