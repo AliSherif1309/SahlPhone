@@ -17,9 +17,12 @@ class PostCallActivity : SahlActivity() {
         super.onCreate(savedInstanceState)
         val number = intent.getStringExtra("number")?.takeIf { it.isNotBlank() } ?: run { finish(); return }
         val durSec = intent.getLongExtra("dur", 0L)
+        val callTs = intent.getLongExtra("callTimestamp", 0L).takeIf { it > 0L }
+            ?: (System.currentTimeMillis() - durSec * 1000L)
         val who = Lookup.caller(this, number)
         val saved = who.name != null && who.saved
         val title = who.name ?: number
+        val existingNote = CallNotes.get(this, number, callTs, backfill = false)
 
         systemBars(0, !night)
         if (Build.VERSION.SDK_INT >= 30) {
@@ -51,7 +54,35 @@ class PostCallActivity : SahlActivity() {
 
         val durStr = if (durSec >= 3600) "%d:%02d:%02d".format(durSec / 3600, durSec / 60 % 60, durSec % 60) else "%d:%02d".format(durSec / 60, durSec % 60)
         box.addView(text(title, 20f, col(R.color.text), true))
-        box.addView(text(getString(R.string.call_ended_dur, durStr), 13f, col(R.color.emerald)).apply { setPadding(0, px(2), 0, px(14)) })
+        box.addView(text(getString(R.string.call_ended_dur, durStr), 13f, col(R.color.emerald)).apply { setPadding(0, px(2), 0, px(if (existingNote.isNullOrBlank()) 14 else 8)) })
+
+        val openNoteDialog: () -> Unit = {
+            val current = CallNotes.get(this, number, callTs, backfill = false) ?: ""
+            sahlNoteDialog(getString(R.string.call_note), current, onSave = { txt ->
+                CallNotes.set(this, number, callTs, txt)
+                if (txt.isNotBlank()) {
+                    CallNotes.linkCallLogIdAsync(this, number, callTs)
+                }
+                finish()
+            })
+        }
+        if (!existingNote.isNullOrBlank()) {
+            val notePreview = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = round(col(R.color.note_card_bg), 12f, col(R.color.note_card_stroke))
+                setPaddingRelative(px(10), px(8), px(12), px(8))
+                setOnClickListener { openNoteDialog() }
+            }.press(12f)
+            notePreview.addView(icon(R.drawable.ic_note, col(R.color.note_card_icon), 16))
+            notePreview.addView(text(existingNote, 13f, col(R.color.note_card_text)).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                setPaddingRelative(px(8), 0, 0, 0)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            box.addView(notePreview, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(12) })
+        }
 
         fun row(ic: Int, label: Int, danger: Boolean = false, go: () -> Unit) {
             val r = LinearLayout(this).apply {
@@ -64,10 +95,7 @@ class PostCallActivity : SahlActivity() {
         }
 
         row(R.drawable.ic_note, R.string.call_note) {
-            sahlNoteDialog(getString(R.string.call_note), onSave = { txt ->
-                CallNotes.set(this, number, System.currentTimeMillis(), txt)
-                finish()
-            })
+            openNoteDialog()
         }
         if (!saved) {
             row(R.drawable.ic_person_add, R.string.add_contact) {

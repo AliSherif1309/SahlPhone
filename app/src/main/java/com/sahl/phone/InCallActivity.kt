@@ -966,8 +966,10 @@ class InCallActivity : SahlActivity() {
             val num = call.number()
             if (num.isBlank()) return
             if (padBox.visibility == View.VISIBLE) padBox.visibility = View.GONE
-            val callTime = call.details.connectTimeMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
-            val existing = CallNotes.get(this, num, callTime) ?: ""
+            val callTime = call.details.creationTimeMillis.takeIf { it > 0L }
+                ?: call.details.connectTimeMillis.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+            val existing = CallNotes.get(this, num, callTime, backfill = false) ?: ""
             if (noteEdit.text.isNullOrEmpty() && existing.isNotEmpty()) {
                 noteEdit.setText(existing)
                 noteEdit.setSelection(existing.length)
@@ -1015,7 +1017,9 @@ class InCallActivity : SahlActivity() {
         val call = CallManager.primary() ?: return
         val num = call.number()
         if (num.isBlank()) return
-        val callTime = call.details.connectTimeMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
+        val callTime = call.details.creationTimeMillis.takeIf { it > 0L }
+            ?: call.details.connectTimeMillis.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
         val txt = noteEdit.text.toString().trim()
         CallNotes.set(this, num, callTime, txt)
         latestCallerNote = txt.ifBlank { null }

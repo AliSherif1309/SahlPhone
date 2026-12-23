@@ -15,6 +15,8 @@ import android.net.Uri
 import android.provider.CallLog
 import android.view.View
 import android.widget.RemoteViews
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.math.abs
 import org.json.JSONObject
 
 /** Call Guard lives in Sahl Tools; Sahl Phone talks to it through Sahl Union. */
@@ -86,61 +88,176 @@ object Warning {
     }
 }
 
-/** Notes on individual calls (stored in Sahl Phone). Key = number key + call time. */
+/**
+ * Notes on individual calls (stored in Sahl Phone).
+ * Keyed by optional CallLog ID + canonical phone number + call timestamp (±120 s fallback
+ * with automatic callLogId backfill once CallLog commits the row).
+ */
 object CallNotes {
-    private fun key(number: String, date: Long) = Norm.phoneKey(number) + "@" + date / 1000
-    private fun all(c: Context): JSONObject = try { JSONObject(Sahl.prefs(c).getString("call_notes", "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+    private const val PREF_V2 = "call_notes_v2"
+    private const val PREF_LEGACY = "call_notes"
 
-    fun get(c: Context, number: String, date: Long): String? = all(c).optString(key(number, date)).takeIf { it.isNotBlank() }
+    val listeners = CopyOnWriteArraySet<() -> Unit>()
+
+    @Volatile
+    var version: Long = 0L
+        private set
+
+    private var loaded = false
+    private val engine = CallNotesEngine()
+
+    @Synchronized
+    private fun ensureLoaded(c: Context) {
+        if (loaded) return
+        val prefs = Sahl.prefs(c)
+        val v2Entries = CallNotesCodec.decodeEntries(prefs.getString(PREF_V2, null))
+        val legacyRaw = prefs.getString(PREF_LEGACY, null)
+        val legacyEntries = CallNotesCodec.decodeLegacyV1(legacyRaw)
+        val (merged, migrated) = CallNotesCodec.mergeLegacy(v2Entries, legacyEntries)
+        engine.replaceAll(merged)
+        if (migrated || !legacyRaw.isNullOrBlank()) {
+            prefs.edit()
+                .putString(PREF_V2, CallNotesCodec.encodeEntries(merged))
+                .remove(PREF_LEGACY)
+                .apply()
+        }
+        loaded = true
+    }
+
+    private fun persist(c: Context) {
+        Sahl.prefs(c).edit()
+            .putString(PREF_V2, CallNotesCodec.encodeEntries(engine.snapshot()))
+            .apply()
+        version++
+        for (l in listeners) l()
+    }
+
+    /** Exact callLogId match first, then ±120 s normalized-number fallback (with optional backfill). */
+    fun get(
+        c: Context,
+        number: String,
+        date: Long,
+        callLogId: Long? = null,
+        backfill: Boolean = true
+    ): String? {
+        ensureLoaded(c)
+        val (entry, mutated) = engine.findForCall(
+            number = number,
+            callTimestamp = date,
+            callLogId = callLogId,
+            backfill = backfill
+        )
+        if (mutated) persist(c)
+        return entry?.text?.takeIf { it.isNotBlank() }
+    }
+
+    /** Resolves notes for a batch of targets using 1-to-1 closest-timestamp assignment. */
+    fun resolveForTargets(
+        c: Context,
+        targets: List<CallNoteTarget>,
+        backfill: Boolean = false
+    ): Map<Int, CallNoteEntry> {
+        ensureLoaded(c)
+        val (resolved, mutated) = engine.resolveForTargets(targets, backfill = backfill)
+        if (mutated) persist(c)
+        return resolved
+    }
+
+    /** Resolves notes for a Recents list (never bleeds a note across unrelated historical calls). */
+    fun resolveForRecents(c: Context, recents: List<Recent>, backfillSingle: Boolean = false): Map<Int, CallNoteEntry> {
+        if (recents.isEmpty()) return emptyMap()
+        val targets = recents.map { r ->
+            CallNoteTarget(
+                callLogIds = r.ids,
+                number = r.number,
+                callTimestamp = r.date,
+                allowBackfill = r.ids.size == 1 && !r.optimistic
+            )
+        }
+        return resolveForTargets(c, targets, backfill = backfillSingle)
+    }
 
     fun latestForNumber(c: Context, number: String): String? {
-        val k = Norm.phoneKey(number)
-        if (k.isEmpty()) return null
-        val prefix = "$k@"
-        val j = all(c)
-        var bestTs = -1L
-        var bestText: String? = null
-        for (entryKey in j.keys()) {
-            if (!entryKey.startsWith(prefix)) continue
-            val text = j.optString(entryKey).trim()
-            if (text.isEmpty()) continue
-            val ts = entryKey.substringAfter('@', "0").toLongOrNull() ?: 0L
-            if (ts >= bestTs) {
-                bestTs = ts
-                bestText = text
-            }
-        }
-        return bestText
+        ensureLoaded(c)
+        return engine.latestForNumber(number)
     }
 
     /** Phone keys of calls whose note contains the text (for searching history). */
     fun numbersMatching(c: Context, q: String): Set<String> {
-        val t = Norm.text(q).trim(); if (t.length < 2) return emptySet()
-        val j = all(c); val out = HashSet<String>()
-        for (k in j.keys()) if (Norm.text(j.optString(k)).contains(t)) out.add(k.substringBefore('@'))
-        return out
+        ensureLoaded(c)
+        return engine.numbersMatching(q)
     }
 
     fun allKeys(c: Context): Set<String> {
-        val j = all(c); val out = HashSet<String>()
-        for (k in j.keys()) if (j.optString(k).isNotBlank()) out.add(k.substringBefore('@'))
-        return out
+        ensureLoaded(c)
+        return engine.allKeys()
     }
 
-    fun set(c: Context, number: String, date: Long, text: String) {
-        val j = all(c)
-        if (text.isBlank()) j.remove(key(number, date)) else j.put(key(number, date), text.trim())
-        Sahl.prefs(c).edit().putString("call_notes", j.toString()).apply()
+    fun set(
+        c: Context,
+        number: String,
+        date: Long,
+        text: String,
+        callLogId: Long? = null
+    ) {
+        ensureLoaded(c)
+        val changed = engine.upsert(
+            number = number,
+            callTimestamp = date,
+            text = text,
+            callLogId = callLogId
+        )
+        if (changed) persist(c)
+    }
+
+    /** Attempts to link an unlinked post-call note to the freshly committed CallLog row on a background thread. */
+    fun linkCallLogIdAsync(ctx: Context, number: String, callTimestamp: Long) {
+        val app = ctx.applicationContext
+        val norm = Norm.phoneKey(number)
+        if (norm.isEmpty() || callTimestamp <= 0L) return
+        Thread {
+            try {
+                var bestId: Long? = null
+                var bestDelta = Long.MAX_VALUE
+                app.contentResolver.query(
+                    CallLog.Calls.CONTENT_URI,
+                    arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.DATE),
+                    null,
+                    null,
+                    CallLog.Calls.DATE + " DESC"
+                )?.use { cur ->
+                    var checked = 0
+                    while (cur.moveToNext() && checked++ < 25) {
+                        val rowNum = cur.getString(1) ?: continue
+                        if (Norm.phoneKey(rowNum) != norm) continue
+                        val rowDate = cur.getLong(2)
+                        val delta = abs(rowDate - callTimestamp)
+                        if (delta <= CallNotesCodec.MATCH_WINDOW_MS && delta < bestDelta) {
+                            bestDelta = delta
+                            bestId = cur.getLong(0)
+                        }
+                    }
+                }
+                val id = bestId ?: return@Thread
+                ensureLoaded(app)
+                if (engine.backfillCallLogId(number, callTimestamp, id)) {
+                    persist(app)
+                }
+            } catch (_: Exception) { }
+        }.start()
     }
 
     /** After an answered call ends: offer to add a note. */
-    fun offer(ctx: Context, number: String) {
+    fun offer(ctx: Context, number: String, callTimestamp: Long = System.currentTimeMillis()) {
         if (number.isBlank() || !Sahl.prefs(ctx).getBoolean("note_prompt", true)) return
         val c = Sahl.wrap(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel("notes", c.getString(R.string.call_notes), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(ctx, 900, Intent(ctx, CallDetailActivity::class.java)
-            .putExtra("number", number).putExtra("addNote", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            .putExtra("number", number)
+            .putExtra("addNote", true)
+            .putExtra("callTimestamp", callTimestamp)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val who = Lookup.caller(ctx, number).name ?: number
         nm.notify(901, SahlNotif.apply(ctx, Notification.Builder(ctx, "notes"))

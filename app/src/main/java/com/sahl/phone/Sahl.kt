@@ -1020,7 +1020,9 @@ abstract class SahlActivity : Activity() {
         box.addView(text(title, 18f, col(R.color.text), true).apply { setPadding(px(4), 0, px(4), px(12)) })
 
         val et = EditText(this).apply {
-            setText(initial); hint = getString(R.string.note_hint); typeface = font; textSize = 15f
+            setText(initial)
+            if (initial.isNotEmpty()) setSelection(initial.length)
+            hint = getString(R.string.note_hint); typeface = font; textSize = 15f
             setTextColor(col(R.color.text)); setHintTextColor(col(R.color.sub))
             background = round(col(R.color.tonal), 16f); minLines = 3; gravity = Gravity.TOP or Gravity.START
             setPadding(px(14), px(12), px(14), px(12))

@@ -960,14 +960,18 @@ class SahlInCallService : InCallService() {
         try {
             val conn = call.details.connectTimeMillis
             if (conn > 0) {
-                CallNotes.offer(this, call.number())
                 val dur = ((System.currentTimeMillis() - conn) / 1000L).coerceAtLeast(0L)
+                val callTs = call.details.creationTimeMillis.takeIf { it > 0L }
+                    ?: conn
+                CallNotes.offer(this, call.number(), callTs)
                 val pm = getSystemService(android.os.PowerManager::class.java)
                 val km = getSystemService(android.app.KeyguardManager::class.java)
                 if (Sahl.prefs(this).getBoolean("post_call_card", true) && call.number().isNotBlank() &&
                     pm?.isInteractive == true && km?.isKeyguardLocked != true) {
                     val postIntent = Intent(this, PostCallActivity::class.java)
-                        .putExtra("number", call.number()).putExtra("dur", dur)
+                        .putExtra("number", call.number())
+                        .putExtra("dur", dur)
+                        .putExtra("callTimestamp", callTs)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     val launched = if (InCallActivity.isForeground) {
                         try { startActivity(postIntent); true } catch (e: Exception) { false }

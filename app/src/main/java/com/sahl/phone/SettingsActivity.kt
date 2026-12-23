@@ -410,7 +410,7 @@ class SettingsActivity : SahlActivity() {
                                 android.provider.CallLog.Calls.BLOCKED_TYPE -> "Blocked"
                                 else -> "Incoming"
                             }
-                            val note = (CallNotes.get(this, r.number, r.date) ?: "").replace("\"", "\"\"")
+                            val note = (CallNotes.get(this, r.number, r.date, r.ids.firstOrNull(), backfill = false) ?: "").replace("\"", "\"\"")
                             w.write("${z.format(df)},${z.format(tf)},\"$nm\",\"${r.number}\",$t,${r.duration},\"$note\"\n")
                         }
                     }
