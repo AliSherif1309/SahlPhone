@@ -1703,7 +1703,7 @@ class MainActivity : SahlActivity() {
             Triple(R.drawable.ic_call, getString(R.string.call)) { call(r.number) },
             Triple(R.drawable.ic_chat, getString(R.string.message)) { sms(r.number) },
             Triple(R.drawable.ic_whatsapp, getString(R.string.whatsapp)) { whatsapp(r.number) },
-            Triple(R.drawable.ic_bell, getString(R.string.remind_me)) { remind(r.number, name) },
+            Triple(R.drawable.ic_bell, getString(R.string.remind_me)) { remind(r.number, name, r.date) },
             Triple(R.drawable.ic_copy, getString(R.string.copy)) {
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", r.number)); toast(R.string.copied)
             }
@@ -1720,7 +1720,7 @@ class MainActivity : SahlActivity() {
         sheet(name ?: r.number, items)
     }
 
-    private fun remind(number: String, name: String?) = sahlRemindSheet(number, name)
+    private fun remind(number: String, name: String?, callTimestampMs: Long = 0L) = sahlRemindSheet(number, name, callTimestampMs)
 
     // ---------- Contacts (mirrors Sahl Contacts criteria & behaviors) ----------
     private fun whatsapp(n: String) {

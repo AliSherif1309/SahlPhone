@@ -76,12 +76,12 @@ object PrayerMissed {
     fun enabled(c: Context) = Sahl.prefs(c).getBoolean("prayer_callback", true)
 
     /** Called when an incoming call was missed or declined. */
-    fun onMissed(c: Context, number: String) {
+    fun onMissed(c: Context, number: String, callTimestampMs: Long = System.currentTimeMillis()) {
         if (!enabled(c) || number.isBlank()) return
         val (name, end) = current(c) ?: return
         val p = Sahl.prefs(c)
         val list = try { JSONArray(p.getString("prayer_missed", "[]")) } catch (e: Exception) { JSONArray() }
-        list.put(JSONObject().put("n", number).put("p", name))
+        list.put(JSONObject().put("n", number).put("p", name).put("t", callTimestampMs))
         p.edit().putString("prayer_missed", list.toString()).apply()
         val am = c.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getBroadcast(c, 801, Intent(c, PrayerMissedReceiver::class.java),
@@ -98,9 +98,12 @@ class PrayerMissedReceiver : BroadcastReceiver() {
         if (list.length() == 0) return
         val numbers = LinkedHashMap<String, String>()   // phone key -> number
         var prayer = ""
+        var latestCallTs = 0L
         for (i in 0 until list.length()) {
             val o = list.getJSONObject(i); val n = o.optString("n")
             numbers.putIfAbsent(Norm.phoneKey(n), n); prayer = o.optString("p")
+            val ts = o.optLong("t", 0L)
+            if (ts > latestCallTs) latestCallTs = ts
         }
         val c = Sahl.wrap(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
@@ -108,12 +111,18 @@ class PrayerMissedReceiver : BroadcastReceiver() {
         val names = numbers.values.map { Lookup.caller(ctx, it).name ?: it }
         val title = c.getString(R.string.prayer_missed_title, list.length(), prayer)
         val subtitle = names.joinToString(", ")
+        val badge = if (latestCallTs > 0L) {
+            c.getString(R.string.notif_badge_time, c.getString(R.string.call_back), CallNotificationTimestamp.format(ctx, latestCallTs))
+        } else {
+            c.getString(R.string.call_back)
+        }
         val b = SahlNotif.apply(ctx, Notification.Builder(ctx, "reminders_chime"))
             .setContentTitle(title)
             .setContentText(subtitle)
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(ctx, 802, Intent(ctx, MainActivity::class.java).putExtra("tab", 1)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        CallNotificationTimestamp.applyWhen(b, latestCallTs)
         numbers.values.take(2).forEachIndexed { i, n ->
             val call = PendingIntent.getActivity(ctx, 810 + i, Intent(ctx, CallActivity::class.java).putExtra("number", n)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -123,9 +132,10 @@ class PrayerMissedReceiver : BroadcastReceiver() {
             ctx = ctx,
             builder = b,
             tone = SahlNotifCard.Tone.REMINDER,
-            badge = c.getString(R.string.call_back),
+            badge = badge,
             headline = title,
             subtitle = subtitle,
+            whenMs = latestCallTs,
         )
         nm.notify(803, b.build())
     }
