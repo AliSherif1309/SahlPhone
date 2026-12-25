@@ -112,7 +112,7 @@ class PostCallActivity : SahlActivity() {
             finish()
         }
         row(R.drawable.ic_bell, R.string.remind_me) {
-            sahlRemindSheet(number, who.name) { finish() }
+            sahlRemindSheet(number, who.name, callTs) { finish() }
         }
         row(R.drawable.ic_block, R.string.block, true) {
             toast(if (Guard.block(this, number)) R.string.blocked_done else R.string.make_default)

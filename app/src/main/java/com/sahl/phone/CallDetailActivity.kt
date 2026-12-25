@@ -598,7 +598,7 @@ class CallDetailActivity : SahlActivity() {
     private fun time(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm", loc()))
     private fun dur(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 
-    private fun remind() = sahlRemindSheet(number, Lookup.caller(this, number).name)
+    private fun remind() = sahlRemindSheet(number, Lookup.caller(this, number).name, last?.rows?.firstOrNull()?.date ?: 0L)
 
     private fun addContact(name: String? = null) {
         sahlSaveContactSheet(number, name)

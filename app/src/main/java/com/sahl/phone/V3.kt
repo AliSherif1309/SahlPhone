@@ -260,10 +260,12 @@ object CallNotes {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val who = Lookup.caller(ctx, number).name ?: number
-        nm.notify(901, SahlNotif.apply(ctx, Notification.Builder(ctx, "notes"))
+        val b = SahlNotif.apply(ctx, Notification.Builder(ctx, "notes"))
             .setContentTitle(c.getString(R.string.note_prompt_title, who))
             .setContentText(c.getString(R.string.note_prompt_text))
-            .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(15 * 60_000L).build())
+            .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(15 * 60_000L)
+        CallNotificationTimestamp.applyWhen(b, callTimestamp)
+        nm.notify(901, b.build())
     }
 }
 

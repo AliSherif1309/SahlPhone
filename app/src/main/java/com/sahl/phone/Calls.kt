@@ -986,25 +986,28 @@ class SahlInCallService : InCallService() {
                             val pi = PendingIntent.getActivity(this, 902, postIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                             val durStr = if (dur >= 3600) "%d:%02d:%02d".format(dur / 3600, dur / 60 % 60, dur % 60) else "%d:%02d".format(dur / 60, dur % 60)
                             val subtitle = c.getString(R.string.call_ended_dur, durStr)
+                            val badge = c.getString(R.string.notif_badge_time, c.getString(R.string.ended), CallNotificationTimestamp.format(this, callTs))
                             val b = SahlNotif.apply(this, Notification.Builder(this, "post_call"))
                                 .setContentTitle(who)
                                 .setContentText(subtitle)
                                 .setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(5 * 60_000L)
+                            CallNotificationTimestamp.applyWhen(b, callTs)
                             SahlNotifCard.apply(
                                 ctx = this,
                                 builder = b,
                                 tone = SahlNotifCard.Tone.POST_CALL,
-                                badge = c.getString(R.string.ended),
+                                badge = badge,
                                 headline = who,
                                 subtitle = subtitle,
                                 meta = num.takeIf { it != who },
+                                whenMs = callTs,
                             )
                             nm.notify(902, b.build())
                         }
                     }
                 }
             }
-            else if (call in CallManager.rang) PrayerMissed.onMissed(this, call.number())
+            else if (call in CallManager.rang) PrayerMissed.onMissed(this, call.number(), call.details.creationTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis())
             else if (Build.VERSION.SDK_INT >= 29 && call.details.callDirection == Call.Details.DIRECTION_OUTGOING) Followup.onUnanswered(this, call)
         } catch (e: Exception) { }
         CallManager.rang.remove(call)
@@ -1132,6 +1135,9 @@ object Notifs {
                 .setContentText(c.getString(if (ringing) R.string.incoming else R.string.ongoing))
             if (!ringing && call.st() == Call.STATE_ACTIVE && connectedAt > 0) {
                 b.setWhen(connectedAt).setShowWhen(true).setUsesChronometer(true)
+            } else {
+                val createdAt = call.details.creationTimeMillis
+                if (createdAt > 0L) CallNotificationTimestamp.applyWhen(b, createdAt)
             }
             return b
         }

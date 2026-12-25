@@ -24,9 +24,15 @@ object QuickReplies {
 
 /** "Remind me to call back" notifications. */
 object Reminders {
-    fun schedule(c: Context, number: String, name: String?, minutes: Int) {
+    fun schedule(c: Context, number: String, name: String?, minutes: Int, callTimestampMs: Long = 0L) {
         val am = c.getSystemService(AlarmManager::class.java) ?: return
-        val i = Intent(c, ReminderReceiver::class.java).putExtra("number", number).putExtra("name", name)
+        if (callTimestampMs > 0L) {
+            CallNotificationTimestamp.saveReminderCallTimestamp(c, number, callTimestampMs)
+        }
+        val i = Intent(c, ReminderReceiver::class.java)
+            .putExtra("number", number)
+            .putExtra("name", name)
+            .putExtra("callTimestamp", callTimestampMs)
         val pi = PendingIntent.getBroadcast(c, number.hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + minutes * 60_000L, pi)
     }
@@ -36,6 +42,11 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val number = intent.getStringExtra("number") ?: return
         val name = intent.getStringExtra("name")
+        val callTimestampMs = CallNotificationTimestamp.consumeReminderCallTimestamp(
+            ctx,
+            number,
+            intent.getLongExtra("callTimestamp", 0L),
+        )
         val c = Sahl.wrap(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(Sahl.chimeChannel(ctx, "reminders_chime", c.getString(R.string.reminders)))
@@ -45,19 +56,26 @@ class ReminderReceiver : BroadcastReceiver() {
         val who = name?.takeIf { it.isNotBlank() } ?: number
         val title = c.getString(R.string.call_back_title, who)
         val subtitle = c.getString(R.string.call_back_text)
+        val badge = if (callTimestampMs > 0L) {
+            c.getString(R.string.notif_badge_time, c.getString(R.string.call_back), CallNotificationTimestamp.format(ctx, callTimestampMs))
+        } else {
+            c.getString(R.string.call_back)
+        }
         val b = SahlNotif.apply(ctx, Notification.Builder(ctx, "reminders_chime"))
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(call).setAutoCancel(true)
             .addAction(Notification.Action.Builder(null, c.getString(R.string.call), call).build())
+        CallNotificationTimestamp.applyWhen(b, callTimestampMs)
         SahlNotifCard.apply(
             ctx = ctx,
             builder = b,
             tone = SahlNotifCard.Tone.REMINDER,
-            badge = c.getString(R.string.call_back),
+            badge = badge,
             headline = who,
             subtitle = subtitle,
             meta = number.takeIf { it != who },
+            whenMs = callTimestampMs,
         )
         nm.notify(20_000 + (number.hashCode() and 0xffff), b.build())
     }
@@ -122,8 +140,9 @@ object PrayerSilence {
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ try { tm?.silenceRinger() } catch (e: SecurityException) { } }, 700)
         silenced = call
         if (autoReply(c) && num.isNotBlank()) {
+            val callTs = call.details.creationTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
             call.reject(true, Sahl.wrap(c).getString(R.string.praying_reply))
-            Reminders.schedule(c, num, Lookup.caller(c, num).name, minutes(c) + 5)
+            Reminders.schedule(c, num, Lookup.caller(c, num).name, minutes(c) + 5, callTs)
         }
         return true
     }

@@ -1057,7 +1057,7 @@ abstract class SahlActivity : Activity() {
     }
 
     /** Sahl-styled bottom sheet for scheduling a callback reminder (presets + free custom interval). */
-    fun sahlRemindSheet(number: String, name: String?, onScheduled: () -> Unit = {}) {
+    fun sahlRemindSheet(number: String, name: String?, callTimestampMs: Long = 0L, onScheduled: () -> Unit = {}) {
         val d = android.app.Dialog(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1069,7 +1069,7 @@ abstract class SahlActivity : Activity() {
         box.addView(text(getString(R.string.remind_me), 18f, col(R.color.text), true).apply { setPadding(px(8), 0, px(8), px(10)) })
 
         fun schedule(mins: Int) {
-            Reminders.schedule(this, number, name, mins)
+            Reminders.schedule(this, number, name, mins, callTimestampMs)
             toast(R.string.reminder_set)
             d.dismiss()
             onScheduled()

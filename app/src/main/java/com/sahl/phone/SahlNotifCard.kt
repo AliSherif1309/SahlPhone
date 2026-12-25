@@ -36,7 +36,9 @@ internal object SahlNotifCard {
         headline: String,
         subtitle: String,
         meta: String? = null,
+        whenMs: Long = 0L,
     ): Notification.Builder {
+        CallNotificationTimestamp.applyWhen(builder, whenMs)
         val compact = buildViews(ctx, R.layout.notif_sahl_card_compact, tone, badge, headline, subtitle, meta)
         val expanded = buildViews(ctx, R.layout.notif_sahl_card_expanded, tone, badge, headline, subtitle, meta)
         return builder
@@ -51,11 +53,13 @@ internal object SahlNotifCard {
         badge: String,
         heroName: String,
         subtitle: String,
+        whenMs: Long = 0L,
     ): Notification.Builder {
         builder.setSmallIcon(R.drawable.ic_sahl_notif)
             .setColor(SahlNotif.URGENT)
             .setContentTitle(heroName)
             .setContentText("$badge · $subtitle")
+        CallNotificationTimestamp.applyWhen(builder, whenMs)
         runCatching {
             val compact = buildPriorityViews(ctx, R.layout.notif_missed_compact, badge, heroName, subtitle)
             val expanded = buildPriorityViews(ctx, R.layout.notif_missed_expanded, badge, heroName, subtitle)
@@ -72,11 +76,13 @@ internal object SahlNotifCard {
         badge: String,
         heroName: String,
         subtitle: String,
+        whenMs: Long = 0L,
     ): Notification.Builder {
         builder.setSmallIcon(R.drawable.ic_sahl_notif)
             .setColor(SahlNotif.AMBER)
             .setContentTitle(heroName)
             .setContentText("$badge · $subtitle")
+        CallNotificationTimestamp.applyWhen(builder, whenMs)
         runCatching {
             val compact = buildPriorityViews(ctx, R.layout.notif_no_answer_compact, badge, heroName, subtitle)
             val expanded = buildPriorityViews(ctx, R.layout.notif_no_answer_expanded, badge, heroName, subtitle)

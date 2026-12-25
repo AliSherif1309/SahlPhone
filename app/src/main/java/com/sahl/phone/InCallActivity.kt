@@ -1292,7 +1292,8 @@ class InCallActivity : SahlActivity() {
     private fun remindAndDecline() {
         val call = CallManager.primary() ?: return
         val num = call.number()
-        sahlRemindSheet(num, if (num.isNotBlank()) Lookup.caller(this, num).name else null) {
+        val callTs = call.details.creationTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        sahlRemindSheet(num, if (num.isNotBlank()) Lookup.caller(this, num).name else null, callTs) {
             call.reject(false, null)
         }
     }
@@ -2100,7 +2101,8 @@ class InCallActivity : SahlActivity() {
         val call = CallManager.primary() ?: return
         val num = call.number()
         val callerName = if (num.isNotBlank()) Lookup.caller(this, num).name else null
-        Reminders.schedule(this, num, callerName, minutes)
+        val callTs = call.details.creationTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        Reminders.schedule(this, num, callerName, minutes, callTs)
         toast(R.string.reminder_set)
         call.reject(false, null)
     }
