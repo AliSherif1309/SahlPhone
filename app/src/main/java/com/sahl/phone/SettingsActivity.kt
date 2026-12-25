@@ -1,12 +1,22 @@
 package com.sahl.phone
 
+import android.Manifest
+import android.app.Dialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.widget.*
 
 class SettingsActivity : SahlActivity() {
@@ -16,6 +26,9 @@ class SettingsActivity : SahlActivity() {
     private var defaultDialerContainer: LinearLayout? = null
     private var isAr: Boolean = false
     private var unionContainer: FrameLayout? = null
+    private var silatKinListBox: LinearLayout? = null
+    private var silatControlsBox: LinearLayout? = null
+    private var silatRefreshGen: Int = 0
     private lateinit var updates: AppUpdates
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -181,7 +194,64 @@ class SettingsActivity : SahlActivity() {
             )
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4); bottomMargin = px(4) })
 
-        // 3. Smart Tools & Reminders
+        // 3. Gentle Remembrance & Silat al-Rahim
+        val silat = section(getString(R.string.gentle_remembrance_section))
+        val gentleOn = SilatAlRahimStore.isGentleRemembranceEnabled(this)
+        silat.addView(
+            sahlToggleRow(
+                getString(R.string.gentle_remembrance),
+                gentleOn,
+                subtitle = getString(R.string.gentle_remembrance_desc)
+            ) { on ->
+                SilatAlRahimStore.setGentleRemembranceEnabled(this@SettingsActivity, on)
+                silatControlsBox?.alpha = if (on) 1f else 0.5f
+            }
+        )
+
+        val silatControls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            alpha = if (gentleOn) 1f else 0.5f
+        }
+        silatControlsBox = silatControls
+
+        addDivider(silatControls)
+        val cadenceOptions = SilatAlRahimPolicy.CADENCE_OPTIONS
+        lateinit var cadenceTv: TextView
+        val (cadenceRow, cTv) = sahlPickerRow(
+            getString(R.string.silat_cadence),
+            formatCadenceDays(SilatAlRahimStore.cadenceDays(this))
+        ) {
+            val cur = SilatAlRahimStore.cadenceDays(this)
+            val idx = cadenceOptions.indexOf(cur).coerceAtLeast(0)
+            sahlChoiceSheet(
+                getString(R.string.silat_cadence),
+                cadenceOptions.map(::formatCadenceDays),
+                idx
+            ) { pos ->
+                val picked = cadenceOptions[pos]
+                SilatAlRahimStore.setCadenceDays(this@SettingsActivity, picked)
+                cadenceTv.text = "${formatCadenceDays(picked)}  ▾"
+                refreshSilatKinList()
+            }
+        }
+        cadenceTv = cTv
+        silatControls.addView(cadenceRow)
+
+        addDivider(silatControls)
+        silatControls.addView(subLabel(R.string.silat_kin_title))
+        silatKinListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also {
+            silatControls.addView(it, LinearLayout.LayoutParams(-1, -2))
+        }
+        silatControls.addView(
+            pillButton(getString(R.string.silat_add_kin), PillStyle.TONAL) {
+                showSilatKinPicker()
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8); bottomMargin = px(2) }
+        )
+        silat.addView(silatControls, LinearLayout.LayoutParams(-1, -2))
+        refreshSilatKinList()
+
+        // 4. Smart Tools & Reminders
         val smart = section(if (ar) "الأدوات الذكية والتذكيرات" else "Smart Tools & Reminders")
         addToggle(smart, R.string.post_call_setting, "post_call_card", true)
         addToggle(smart, R.string.note_prompt_setting, "note_prompt", true)
@@ -303,6 +373,7 @@ class SettingsActivity : SahlActivity() {
         updates.onResume()
         refreshDefaultDialerCard()
         refreshHealthSummary()
+        refreshSilatKinList()
         healthSheet?.refresh()
         unionContainer?.apply {
             removeAllViews()
@@ -477,6 +548,343 @@ class SettingsActivity : SahlActivity() {
                 }
             }.start()
         }
+    }
+
+    private fun formatCadenceDays(days: Int): String =
+        if (days in 3..10) getString(R.string.silat_every_days, days)
+        else getString(R.string.silat_every_days_many, days)
+
+    private fun refreshSilatKinList() {
+        val box = silatKinListBox ?: return
+        val gen = ++silatRefreshGen
+        val kinList = SilatAlRahimStore.loadKin(this)
+        if (kinList.isEmpty()) {
+            box.removeAllViews()
+            box.addView(
+                text(getString(R.string.silat_kin_empty), 13f, col(R.color.sub)).apply {
+                    setPadding(px(4), px(2), px(4), px(4))
+                }
+            )
+            return
+        }
+        val cadence = SilatAlRahimStore.cadenceDays(this)
+        val appCtx = applicationContext
+        Thread {
+            val latestByKey = SilatAlRahimCallLog.loadLatestAnsweredByPhoneKey(appCtx)
+            val nowMs = System.currentTimeMillis()
+            val evals = kinList.map { SilatAlRahimPolicy.evaluateKin(it, latestByKey, cadence, nowMs) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || gen != silatRefreshGen) return@runOnUiThread
+                box.removeAllViews()
+                evals.forEachIndexed { idx, eval ->
+                    val kin = eval.kin
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = round(col(R.color.tonal), 16f, col(R.color.line))
+                        setPaddingRelative(px(10), px(8), px(8), px(8))
+                    }
+                    val av = FrameLayout(this).apply {
+                        background = oval(avatarColor(kin.name))
+                        val initial = Norm.section(kin.name).let { if (it == "#") "" else it }
+                        addView(
+                            text(initial, 14f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER },
+                            FrameLayout.LayoutParams(-1, -1)
+                        )
+                    }
+                    row.addView(av, LinearLayout.LayoutParams(px(36), px(36)))
+
+                    val info = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPaddingRelative(px(10), 0, px(8), 0)
+                    }
+                    info.addView(
+                        text(kin.name, 14.5f, col(R.color.text), true).apply {
+                            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                    val lastText = SilatAlRahimPolicy.formatLastCalledLabel(eval.daysSinceLastCall, isAr)
+                    val subColor = if (eval.isOverdue) col(R.color.gold) else col(R.color.sub)
+                    info.addView(
+                        text(lastText, 12.5f, subColor, eval.isOverdue).apply {
+                            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(0, px(1), 0, 0)
+                        }
+                    )
+                    row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+
+                    row.addView(
+                        iconButton(R.drawable.ic_call, col(R.color.emerald), 0xFFFFFFFF.toInt(), 36, 18) {
+                            Dialer.call(this@SettingsActivity, kin.number)
+                        },
+                        LinearLayout.LayoutParams(px(36), px(36)).apply { marginEnd = px(4) }
+                    )
+                    row.addView(
+                        iconButton(R.drawable.ic_close, 0, col(R.color.sub), 32, 16) {
+                            val remaining = SilatAlRahimStore.loadKin(this@SettingsActivity)
+                                .filterNot { it.matchesIdentity(kin.contactId, kin.number) }
+                            SilatAlRahimStore.saveKin(this@SettingsActivity, remaining)
+                            refreshSilatKinList()
+                        }
+                    )
+                    box.addView(
+                        row,
+                        LinearLayout.LayoutParams(-1, -2).apply {
+                            if (idx < evals.lastIndex) bottomMargin = px(6)
+                        }
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun showSilatKinPicker() {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, getString(R.string.silat_no_contacts_perm), Toast.LENGTH_SHORT).show()
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), PhoneHealthCheck.REQ_PERMS)
+            return
+        }
+
+        val existingList = SilatAlRahimStore.loadKin(this)
+        val selectedByKey = LinkedHashMap<String, KinContact>()
+        for (kin in existingList) {
+            val k = if (kin.contactId > 0L) "id:${kin.contactId}" else "num:${Norm.phoneKey(kin.number)}"
+            selectedByKey[k] = kin
+        }
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val r = 26f * dp
+            background = GradientDrawable().apply {
+                setColor(col(R.color.card))
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(px(1), col(R.color.line))
+            }
+            setPadding(px(16), px(10), px(16), px(16))
+        }
+        box.addView(
+            View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = px(10)
+            }
+        )
+        val headRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), 0, px(4), px(10))
+        }
+        headRow.addView(
+            text(getString(R.string.silat_picker_title), 18f, col(R.color.text), true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        val countBadge = text("", 12f, col(R.color.emerald), true).apply {
+            background = round(col(R.color.tonal), 12f, col(R.color.line))
+            setPadding(px(10), px(4), px(10), px(4))
+        }
+        fun updateCount() {
+            countBadge.text = selectedByKey.size.toString()
+        }
+        updateCount()
+        headRow.addView(countBadge)
+        box.addView(headRow, LinearLayout.LayoutParams(-1, -2))
+
+        var allPeople: List<Person> = emptyList()
+        var query = ""
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun personKey(p: Person): String =
+            if (p.id > 0L) "id:${p.id}" else "num:${Norm.phoneKey(p.numbers.firstOrNull().orEmpty())}"
+
+        fun renderPickerRows() {
+            listContainer.removeAllViews()
+            val qNorm = Norm.text(query).trim()
+            val qDigits = Norm.digits(query)
+            val filtered = allPeople.filter { p ->
+                if (qNorm.isEmpty() && qDigits.isEmpty()) true
+                else p.key.contains(qNorm) || (qDigits.isNotEmpty() && p.digits.contains(qDigits))
+            }
+            if (filtered.isEmpty()) {
+                listContainer.addView(
+                    text(getString(R.string.no_results), 14f, col(R.color.sub)).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(px(12), px(20), px(12), px(20))
+                    }
+                )
+                return
+            }
+            val nowMs = System.currentTimeMillis()
+            for (person in filtered.take(120)) {
+                val primaryNum = person.numbers.firstOrNull() ?: continue
+                val key = personKey(person)
+                var isSelected = key in selectedByKey
+
+                val checkCircle = FrameLayout(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(px(26), px(26))
+                }
+                val checkIcon = icon(R.drawable.ic_check, 0xFFFFFFFF.toInt(), 15)
+                checkCircle.addView(checkIcon, FrameLayout.LayoutParams(px(15), px(15), Gravity.CENTER))
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPaddingRelative(px(10), px(9), px(10), px(9))
+                }.press(14f)
+
+                fun styleSelection() {
+                    row.background = if (isSelected) {
+                        round(col(R.color.tonal), 14f, col(R.color.gold))
+                    } else {
+                        null
+                    }
+                    checkCircle.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (isSelected) col(R.color.emerald) else 0x00000000)
+                        setStroke(px(1).coerceAtLeast(1), if (isSelected) col(R.color.emerald) else col(R.color.line))
+                    }
+                    checkIcon.visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
+                }
+
+                val av = FrameLayout(this).apply {
+                    background = oval(avatarColor(person.name))
+                    val initial = Norm.section(person.name).let { if (it == "#") "" else it }
+                    addView(
+                        text(initial, 14f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER },
+                        FrameLayout.LayoutParams(-1, -1)
+                    )
+                }
+                row.addView(av, LinearLayout.LayoutParams(px(34), px(34)))
+
+                val info = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPaddingRelative(px(10), 0, px(8), 0)
+                }
+                val titleLine = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (person.starred) {
+                    titleLine.addView(
+                        icon(R.drawable.ic_star, col(R.color.gold), 14),
+                        LinearLayout.LayoutParams(px(14), px(14)).apply { marginEnd = px(5) }
+                    )
+                }
+                titleLine.addView(
+                    text(person.name, 15f, col(R.color.text), true).apply {
+                        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f)
+                )
+                info.addView(titleLine, LinearLayout.LayoutParams(-1, -2))
+                info.addView(
+                    text(LastCalledLookup.isolateLtrNumber(primaryNum), 12.5f, col(R.color.sub)).apply {
+                        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                )
+                row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(checkCircle)
+
+                styleSelection()
+                row.setOnClickListener {
+                    row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    isSelected = !isSelected
+                    if (isSelected) {
+                        val existing = existingList.firstOrNull { it.matchesIdentity(person.id, primaryNum) }
+                        selectedByKey[key] = existing?.copy(
+                            contactId = person.id,
+                            name = person.name,
+                            number = primaryNum,
+                            numbers = person.numbers,
+                        ) ?: KinContact(
+                            contactId = person.id,
+                            name = person.name,
+                            number = primaryNum,
+                            numbers = person.numbers,
+                            addedAtMs = nowMs,
+                        )
+                    } else {
+                        selectedByKey.remove(key)
+                    }
+                    styleSelection()
+                    updateCount()
+                }
+                listContainer.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(4) })
+            }
+        }
+
+        val (searchRow, _) = searchBox(getString(R.string.search)) { q ->
+            query = q
+            renderPickerRows()
+        }
+        box.addView(searchRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(10) })
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(listContainer)
+        }
+        box.addView(scroll, LinearLayout.LayoutParams(-1, -2, 1f))
+
+        val btns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(12), 0, 0)
+        }
+        btns.addView(
+            pillButton(getString(R.string.cancel), PillStyle.TONAL) { dialog.dismiss() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8) }
+        )
+        btns.addView(
+            pillButton(getString(R.string.silat_done), PillStyle.PRIMARY) {
+                SilatAlRahimStore.saveKin(this@SettingsActivity, selectedByKey.values.toList())
+                dialog.dismiss()
+                refreshSilatKinList()
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        box.addView(btns, LinearLayout.LayoutParams(-1, -2))
+
+        dialog.setContentView(box)
+        dialog.window?.let { w ->
+            w.setBackgroundDrawable(ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false)
+            }
+            @Suppress("DEPRECATION")
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        applySheetInsets(box, px(16))
+        dialog.show()
+        box.requestApplyInsets()
+
+        Thread {
+            val loaded = try {
+                Data.people(this)
+                    .filter { it.numbers.isNotEmpty() }
+                    .sortedWith(compareByDescending<Person> { it.starred }.thenBy { Norm.group(it.section) }.thenBy { it.key })
+            } catch (_: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                allPeople = loaded
+                renderPickerRows()
+            }
+        }.start()
     }
 
     private fun showSpeedDialManager() {

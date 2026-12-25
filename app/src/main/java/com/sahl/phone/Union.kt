@@ -118,6 +118,10 @@ class CallActivity : Activity() {
     override fun attachBaseContext(newBase: Context) { super.attachBaseContext(Sahl.wrap(newBase)) }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val cancelNotifId = intent.getIntExtra("cancel_notif_id", 0)
+        if (cancelNotifId != 0) {
+            getSystemService(android.app.NotificationManager::class.java)?.cancel(cancelNotifId)
+        }
         val n = intent.getStringExtra("number") ?: intent.data?.schemeSpecificPart
         if (n.isNullOrBlank()) { finish(); return }
         Dialer.call(this, n) { finish() }
