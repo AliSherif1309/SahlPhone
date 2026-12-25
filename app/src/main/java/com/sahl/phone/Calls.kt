@@ -922,6 +922,7 @@ class SahlInCallService : InCallService() {
     override fun onCreate() {
         super.onCreate()
         PrayerSilence.refreshAsync(this)
+        SahlPrayerStateClient.refreshAsync(this)
     }
 
     override fun onCallAdded(call: Call) {
@@ -937,6 +938,7 @@ class SahlInCallService : InCallService() {
         call.registerCallback(CallManager.callback)
         if (call.st() == Call.STATE_RINGING) {
             CallManager.rang.add(call)
+            SahlPrayerStateClient.refreshAsync(this)
             val silenced = PrayerSilence.onRinging(this, call)
             FlipSilence.start(this)
             if (!silenced) {

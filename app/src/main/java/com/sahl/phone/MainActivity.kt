@@ -139,7 +139,9 @@ class MainActivity : SahlActivity() {
         // Draw first, then do the background chores
         root.post {
             WeeklySummary.schedule(this)
+            SilatAlRahimScheduler.syncSchedule(this)
             PrayerSilence.refreshAsync(this)
+            SahlPrayerStateClient.refreshAsync(this)
             if (!crashOpen && !granted()) askPermissions()
         }
     }

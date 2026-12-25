@@ -93,6 +93,7 @@ class InCallActivity : SahlActivity() {
     private lateinit var statMissedValTv: TextView
     private lateinit var incomingQuickCard: LinearLayout
     private lateinit var quickReplyScroll: HorizontalScrollView
+    private lateinit var quickReplyRow: LinearLayout
     private lateinit var quickRemindRow: LinearLayout
 
     // Active middle cards
@@ -126,6 +127,8 @@ class InCallActivity : SahlActivity() {
     private var latestCallerFacts: CallerFacts? = null
     private var latestCallerNote: String? = null
     private var lastAppliedPlan: CallScreenLayoutPlan? = null
+    private var renderedPrayerChipPromoted: Boolean? = null
+    private var prayerStateCheckedCall: Call? = null
     private var audioSheetDialog: android.app.Dialog? = null
     private var previewMode = false
     private var previewRinging = false
@@ -1562,6 +1565,9 @@ class InCallActivity : SahlActivity() {
             val useSlide = km?.isKeyguardLocked == true && Sahl.prefs(this).getBoolean("slide_to_answer", true)
             tapRingBox.visibility = if (useSlide) View.GONE else View.VISIBLE
             slideRingView.visibility = if (useSlide) View.VISIBLE else View.GONE
+            refreshIncomingPrayerQuickReply(call)
+        } else {
+            prayerStateCheckedCall = null
         }
         activeBox.visibility = when {
             ringing -> View.GONE
@@ -1758,28 +1764,16 @@ class InCallActivity : SahlActivity() {
             setPadding(px(14), px(10), px(14), px(10))
         }
 
-        val replyRow = LinearLayout(this).apply {
+        quickReplyRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-        }
-        val replies = listOf(
-            getString(R.string.quick_reply_chip_on_way),
-            getString(R.string.quick_reply_chip_shortly),
-            getString(R.string.quick_reply_chip_meeting)
-        )
-        replies.forEachIndexed { idx, msg ->
-            replyRow.addView(
-                quickChip(msg, goldAccent = false) { sendQuickReplyAndDecline(msg) },
-                LinearLayout.LayoutParams(-2, -2).apply {
-                    if (idx < replies.lastIndex) marginEnd = px(6)
-                }
-            )
         }
         quickReplyScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
-            addView(replyRow, FrameLayout.LayoutParams(-2, -2))
+            addView(quickReplyRow, FrameLayout.LayoutParams(-2, -2))
         }
+        renderIncomingQuickReplies(promotePrayer = false)
         incomingQuickCard.addView(quickReplyScroll, LinearLayout.LayoutParams(-1, -2))
 
         quickRemindRow = LinearLayout(this).apply {
@@ -2074,6 +2068,70 @@ class InCallActivity : SahlActivity() {
         } else {
             lastInteractionNoteTv.text = getString(R.string.tap_to_edit_note)
             lastInteractionNoteTv.setTextColor(soft)
+        }
+    }
+
+    private fun renderIncomingQuickReplies(promotePrayer: Boolean) {
+        if (!::quickReplyRow.isInitialized) return
+        if (renderedPrayerChipPromoted == promotePrayer) return
+        renderedPrayerChipPromoted = promotePrayer
+        val baseReplies = listOf(
+            getString(R.string.quick_reply_chip_on_way),
+            getString(R.string.quick_reply_chip_shortly),
+            getString(R.string.quick_reply_chip_meeting)
+        )
+        val effectiveState = if (promotePrayer) {
+            SahlPrayerState(available = true, inPrayerWindow = true, gentleRemembranceEnabled = true)
+        } else {
+            SahlPrayerState.UNAVAILABLE
+        }
+        val chips = IncomingQuickReplyPolicy.buildChips(
+            baseReplies = baseReplies,
+            state = effectiveState,
+            localGentleRemembranceEnabled = promotePrayer,
+            prayerChipLabel = getString(R.string.quick_reply_chip_prayer),
+            prayerSmsBody = getString(R.string.quick_reply_sms_prayer)
+        )
+        quickReplyRow.removeAllViews()
+        chips.forEachIndexed { idx, chip ->
+            quickReplyRow.addView(
+                quickChip(
+                    label = chip.label,
+                    goldAccent = chip.isPrayerPromoted,
+                    iconRes = if (chip.isPrayerPromoted) R.drawable.ic_moon else null
+                ) { sendQuickReplyAndDecline(chip.smsBody) },
+                LinearLayout.LayoutParams(-2, -2).apply {
+                    if (idx < chips.lastIndex) marginEnd = px(6)
+                }
+            )
+        }
+        quickReplyScroll.post {
+            if (rtl) quickReplyScroll.fullScroll(View.FOCUS_RIGHT) else quickReplyScroll.scrollTo(0, 0)
+        }
+    }
+
+    private fun refreshIncomingPrayerQuickReply(call: Call) {
+        val localEnabled = SilatAlRahimStore.isGentleRemembranceEnabled(this)
+        if (!localEnabled) {
+            renderIncomingQuickReplies(promotePrayer = false)
+            return
+        }
+        val cachedPromote = IncomingQuickReplyPolicy.shouldPromotePrayerChip(
+            state = SahlPrayerStateClient.peekCached(),
+            localGentleRemembranceEnabled = true
+        )
+        renderIncomingQuickReplies(promotePrayer = cachedPromote)
+        if (prayerStateCheckedCall === call) return
+        prayerStateCheckedCall = call
+        SahlPrayerStateClient.refreshAsync(this) { state ->
+            if (isFinishing || isDestroyed) return@refreshAsync
+            val primary = CallManager.primary()
+            if (primary !== call || primary.st() != Call.STATE_RINGING) return@refreshAsync
+            val promote = IncomingQuickReplyPolicy.shouldPromotePrayerChip(
+                state = state,
+                localGentleRemembranceEnabled = SilatAlRahimStore.isGentleRemembranceEnabled(this)
+            )
+            renderIncomingQuickReplies(promotePrayer = promote)
         }
     }
 
