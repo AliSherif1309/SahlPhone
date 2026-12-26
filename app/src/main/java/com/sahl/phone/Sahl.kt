@@ -986,7 +986,8 @@ abstract class SahlActivity : Activity() {
             optionCard(R.drawable.ic_edit, R.string.add_to_existing_contact) {
                 ContactSaveHelper.launchSafely(
                     this,
-                    ContactSaveHelper.addToExistingContactIntent(number, name)
+                    ContactSaveHelper.addToExistingContactIntent(number, name),
+                    preferredPackage = ContactSaveHelper.SAHL_CONTACTS_PACKAGE
                 )
             },
             LinearLayout.LayoutParams(-1, -2)

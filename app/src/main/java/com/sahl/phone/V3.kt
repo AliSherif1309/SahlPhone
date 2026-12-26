@@ -124,6 +124,14 @@ object CallNotes {
         loaded = true
     }
 
+    @Synchronized
+    fun invalidateCache() {
+        loaded = false
+        engine.replaceAll(emptyList())
+        version++
+        for (l in listeners) l()
+    }
+
     private fun persist(c: Context) {
         Sahl.prefs(c).edit()
             .putString(PREF_V2, CallNotesCodec.encodeEntries(engine.snapshot()))

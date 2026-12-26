@@ -39,6 +39,8 @@ data class Caller(val name: String?, val photo: String?, val saved: Boolean = tr
 object Lookup {
     private val cache = ConcurrentHashMap<String, Caller>()
     private var clearedAt = System.currentTimeMillis()
+    @Volatile private var fetchedCache: org.json.JSONObject? = null
+    private val fetchedLock = Any()
 
     fun caller(c: Context, number: String): Caller {
         if (number.isBlank()) return Caller(null, null, false)
@@ -66,11 +68,25 @@ object Lookup {
         return r
     }
 
+    private fun fetchedObject(c: Context): org.json.JSONObject {
+        fetchedCache?.let { return it }
+        synchronized(fetchedLock) {
+            fetchedCache?.let { return it }
+            val parsed = try {
+                org.json.JSONObject(Sahl.prefs(c).getString("fetched_names", "{}") ?: "{}")
+            } catch (_: Exception) {
+                org.json.JSONObject()
+            }
+            fetchedCache = parsed
+            return parsed
+        }
+    }
+
     private fun fetchedName(c: Context, number: String): String? = try {
         val k = Norm.phoneKey(number)
         if (k.isEmpty()) null
-        else org.json.JSONObject(Sahl.prefs(c).getString("fetched_names", "{}")).optString(k).ifEmpty { null }
-    } catch (e: Exception) { null }
+        else synchronized(fetchedLock) { fetchedObject(c).optString(k).ifEmpty { null } }
+    } catch (_: Exception) { null }
 
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -83,13 +99,14 @@ object Lookup {
             val app = c.applicationContext
             io.execute {
                 try {
-                    val prefs = Sahl.prefs(app)
-                    val obj = org.json.JSONObject(prefs.getString("fetched_names", "{}"))
-                    if (obj.optString(k) != name) {
-                        obj.put(k, name)
-                        prefs.edit().putString("fetched_names", obj.toString()).apply()
+                    synchronized(fetchedLock) {
+                        val obj = fetchedObject(app)
+                        if (obj.optString(k) != name) {
+                            obj.put(k, name)
+                            Sahl.prefs(app).edit().putString("fetched_names", obj.toString()).apply()
+                        }
                     }
-                } catch (e: Exception) { }
+                } catch (_: Exception) { }
             }
         }
     }
@@ -117,7 +134,10 @@ object Lookup {
         cache.entries.removeIf { !it.value.saved }
     }
 
-    fun clear() = cache.clear()
+    fun clear() {
+        cache.clear()
+        synchronized(fetchedLock) { fetchedCache = null }
+    }
 }
 
 fun Call.number(): String = details?.handle?.schemeSpecificPart ?: ""
@@ -956,46 +976,48 @@ class SahlInCallService : InCallService() {
     }
 
     override fun onCallRemoved(call: Call) {
+        if (PrayerSilence.silenced === call) PrayerSilence.silenced = null
         CallManager.recordOptimisticDisconnect(call)
         CallerAnnouncer.stop()
         // Answered call ended → offer a note; missed calls → refresh the widget
         try {
+            val app = applicationContext
             val conn = call.details.connectTimeMillis
+            val num = call.number()
+            val callTs = call.details.creationTimeMillis.takeIf { it > 0L } ?: conn.takeIf { it > 0L } ?: System.currentTimeMillis()
             if (conn > 0) {
                 val dur = ((System.currentTimeMillis() - conn) / 1000L).coerceAtLeast(0L)
-                val callTs = call.details.creationTimeMillis.takeIf { it > 0L }
-                    ?: conn
-                CallNotes.offer(this, call.number(), callTs)
                 val pm = getSystemService(android.os.PowerManager::class.java)
                 val km = getSystemService(android.app.KeyguardManager::class.java)
-                if (Sahl.prefs(this).getBoolean("post_call_card", true) && call.number().isNotBlank() &&
-                    pm?.isInteractive == true && km?.isKeyguardLocked != true) {
-                    val postIntent = Intent(this, PostCallActivity::class.java)
-                        .putExtra("number", call.number())
-                        .putExtra("dur", dur)
-                        .putExtra("callTimestamp", callTs)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    val launched = if (InCallActivity.isForeground) {
-                        try { startActivity(postIntent); true } catch (e: Exception) { false }
-                    } else false
-                    if (!launched) {
-                        val c = Sahl.wrap(this)
-                        val nm = getSystemService(NotificationManager::class.java)
-                        if (nm != null) {
+                val showPost = Sahl.prefs(this).getBoolean("post_call_card", true) && num.isNotBlank() &&
+                    pm?.isInteractive == true && km?.isKeyguardLocked != true
+                val postIntent = Intent(this, PostCallActivity::class.java)
+                    .putExtra("number", num)
+                    .putExtra("dur", dur)
+                    .putExtra("callTimestamp", callTs)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val launched = if (showPost && InCallActivity.isForeground) {
+                    try { startActivity(postIntent); true } catch (e: Exception) { false }
+                } else false
+                Thread {
+                    try {
+                        CallNotes.offer(app, num, callTs)
+                        if (showPost && !launched) {
+                            val c = Sahl.wrap(app)
+                            val nm = app.getSystemService(NotificationManager::class.java) ?: return@Thread
                             nm.createNotificationChannel(NotificationChannel("post_call", c.getString(R.string.post_call_setting), NotificationManager.IMPORTANCE_HIGH))
-                            val num = call.number()
-                            val who = Lookup.caller(this, num).name ?: num
-                            val pi = PendingIntent.getActivity(this, 902, postIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                            val who = Lookup.caller(app, num).name ?: num
+                            val pi = PendingIntent.getActivity(app, 902, postIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                             val durStr = if (dur >= 3600) "%d:%02d:%02d".format(dur / 3600, dur / 60 % 60, dur % 60) else "%d:%02d".format(dur / 60, dur % 60)
                             val subtitle = c.getString(R.string.call_ended_dur, durStr)
-                            val badge = c.getString(R.string.notif_badge_time, c.getString(R.string.ended), CallNotificationTimestamp.format(this, callTs))
-                            val b = SahlNotif.apply(this, Notification.Builder(this, "post_call"))
+                            val badge = c.getString(R.string.notif_badge_time, c.getString(R.string.ended), CallNotificationTimestamp.format(app, callTs))
+                            val b = SahlNotif.apply(app, Notification.Builder(app, "post_call"))
                                 .setContentTitle(who)
                                 .setContentText(subtitle)
                                 .setContentIntent(pi).setAutoCancel(true).setTimeoutAfter(5 * 60_000L)
                             CallNotificationTimestamp.applyWhen(b, callTs)
                             SahlNotifCard.apply(
-                                ctx = this,
+                                ctx = app,
                                 builder = b,
                                 tone = SahlNotifCard.Tone.POST_CALL,
                                 badge = badge,
@@ -1006,11 +1028,17 @@ class SahlInCallService : InCallService() {
                             )
                             nm.notify(902, b.build())
                         }
-                    }
-                }
+                    } catch (_: Exception) { }
+                }.start()
+            } else if (call in CallManager.rang) {
+                Thread {
+                    try { PrayerMissed.onMissed(app, num, callTs) } catch (_: Exception) { }
+                }.start()
+            } else if (Build.VERSION.SDK_INT >= 29 && call.details.callDirection == Call.Details.DIRECTION_OUTGOING) {
+                Thread {
+                    try { Followup.onUnanswered(app, call) } catch (_: Exception) { }
+                }.start()
             }
-            else if (call in CallManager.rang) PrayerMissed.onMissed(this, call.number(), call.details.creationTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis())
-            else if (Build.VERSION.SDK_INT >= 29 && call.details.callDirection == Call.Details.DIRECTION_OUTGOING) Followup.onUnanswered(this, call)
         } catch (e: Exception) { }
         CallManager.rang.remove(call)
         if (CallManager.calls.none { it !== call && it.st() == Call.STATE_RINGING }) FlipSilence.stop()
@@ -1066,6 +1094,8 @@ class SahlInCallService : InCallService() {
     }
 
     private fun cleanup() {
+        CallerAnnouncer.shutdown()
+        PrayerSilence.silenced = null
         if (CallManager.service === this) {
             CallManager.resetBtRecoveryForNewCall(null)
             CallManager.resetAudioRoutingFallback(this)
@@ -1082,7 +1112,9 @@ class SahlInCallService : InCallService() {
 
     companion object {
         fun openScreen(c: Context) {
-            c.startActivity(Intent(c, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            try {
+                c.startActivity(Intent(c, InCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) { }
         }
     }
 }
@@ -1094,8 +1126,13 @@ object Notifs {
     private const val CH_IN = "calls_ring"   // new channel id so the high-priority settings apply
     private const val CH_ON = "calls_ongoing"
 
-    private fun pi(c: Context, code: Int, action: String) = PendingIntent.getBroadcast(c, code,
-        Intent(c, CallActionReceiver::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    const val EXTRA_CALL_KEY = "call_key"
+
+    fun callKey(call: Call): String = "${call.details?.creationTimeMillis ?: 0L}:${call.number()}"
+
+    private fun pi(c: Context, code: Int, action: String, callKey: String) = PendingIntent.getBroadcast(c, code,
+        Intent(c, CallActionReceiver::class.java).setAction(action).putExtra(EXTRA_CALL_KEY, callKey),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     fun cancel(ctx: Context) {
         ctx.getSystemService(NotificationManager::class.java)?.let {
@@ -1127,7 +1164,8 @@ object Notifs {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val ringing = call.st() == Call.STATE_RINGING
         val connectedAt = call.details.connectTimeMillis
-        val decline = pi(ctx, 2, "decline"); val answer = pi(ctx, 3, "answer"); val hang = pi(ctx, 4, "end")
+        val ck = callKey(call)
+        val decline = pi(ctx, 2, "decline", ck); val answer = pi(ctx, 3, "answer", ck); val hang = pi(ctx, 4, "end", ck)
 
         fun baseBuilder(channel: String): Notification.Builder {
             val b = SahlNotif.apply(ctx, Notification.Builder(ctx, channel))
@@ -1176,7 +1214,16 @@ object Notifs {
 
 class CallActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        val call = CallManager.primary()
+        val targetKey = intent.getStringExtra(Notifs.EXTRA_CALL_KEY)
+        val call = if (!targetKey.isNullOrEmpty()) {
+            CallManager.calls.firstOrNull {
+                it.st() != Call.STATE_DISCONNECTED &&
+                    it.st() != Call.STATE_DISCONNECTING &&
+                    Notifs.callKey(it) == targetKey
+            } ?: CallManager.primary()
+        } else {
+            CallManager.primary()
+        }
         if (call == null) { Notifs.cancel(ctx); return }
         when (intent.action) {
             "answer" -> { call.answer(VideoProfile.STATE_AUDIO_ONLY); SahlInCallService.openScreen(ctx) }

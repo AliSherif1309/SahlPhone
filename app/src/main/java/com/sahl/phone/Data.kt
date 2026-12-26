@@ -53,10 +53,49 @@ data class Recent(
     val numberType: Int = 0, val photoUri: String? = null, val optimistic: Boolean = false
 )
 
+object CallLogSql {
+    const val MAX_IN_CLAUSE = 500
+
+    /** Splits a list of CallLog IDs into chunks safe for SQLite IN (...) limits. */
+    fun chunkIds(ids: List<Long>, chunkSize: Int = MAX_IN_CLAUSE): List<List<Long>> {
+        if (ids.isEmpty()) return emptyList()
+        val size = chunkSize.coerceAtLeast(1)
+        return ids.chunked(size)
+    }
+
+    /** Returns (selection, selectionArgs) filtering rows whose phone suffix matches the last 8 digits. */
+    fun suffixSelection(column: String, number: String): Pair<String?, Array<String>?> {
+        val key = Norm.phoneKey(number)
+        if (key.length < 4) return null to null
+        return "$column LIKE ?" to arrayOf("%$key")
+    }
+}
+
 object Data {
     private const val T9 = "22233344455566677778889999"
 
-    fun t9(s: String) = Norm.text(s).map { ch -> if (ch in 'a'..'z') T9[ch - 'a'] else if (ch == ' ') ' ' else ch }.joinToString("")
+    /** Maps both Latin and normalized Arabic letters to standard dialpad digits (2..9). */
+    fun t9Char(ch: Char): Char = when (ch) {
+        in 'a'..'z' -> T9[ch - 'a']
+        // Standard Arabic ITU-T E.161-inspired dialpad mapping (after Norm.text normalization)
+        'ا', 'ب', 'ت', 'ث', 'ء' -> '2'
+        'ج', 'ح', 'خ' -> '3'
+        'د', 'ذ', 'ر', 'ز' -> '4'
+        'س', 'ش', 'ص', 'ض' -> '5'
+        'ط', 'ظ', 'ع', 'غ' -> '6'
+        'ف', 'ق', 'ك', 'ل' -> '7'
+        'م', 'ن', 'ه' -> '8'
+        'و', 'ي' -> '9'
+        ' ' -> ' '
+        else -> ch
+    }
+
+    fun t9(s: String): String {
+        val norm = Norm.text(s)
+        val sb = StringBuilder(norm.length)
+        for (ch in norm) sb.append(t9Char(ch))
+        return sb.toString()
+    }
 
     /** One row per (contact, number). */
     fun contacts(c: Context): List<Entry> {

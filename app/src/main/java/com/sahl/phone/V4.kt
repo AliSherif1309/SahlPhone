@@ -88,6 +88,22 @@ object PrayerMissed {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, end + 30_000L, pi)
     }
+
+    /** Re-arms the pending prayer-missed callback alarm after device reboot or app update. */
+    fun rescheduleIfPending(c: Context) {
+        val raw = Sahl.prefs(c).getString("prayer_missed", null) ?: return
+        val list = try { JSONArray(raw) } catch (_: Exception) { return }
+        if (list.length() == 0) return
+        val am = c.getSystemService(AlarmManager::class.java) ?: return
+        val pi = PendingIntent.getBroadcast(
+            c,
+            801,
+            Intent(c, PrayerMissedReceiver::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val triggerMs = (current(c)?.second?.plus(30_000L)) ?: (System.currentTimeMillis() + 60_000L)
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+    }
 }
 
 class PrayerMissedReceiver : BroadcastReceiver() {

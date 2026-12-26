@@ -24,23 +24,82 @@ object QuickReplies {
 
 /** "Remind me to call back" notifications. */
 object Reminders {
+    private const val PREF_PENDING = "pending_reminders"
+
     fun schedule(c: Context, number: String, name: String?, minutes: Int, callTimestampMs: Long = 0L) {
         val am = c.getSystemService(AlarmManager::class.java) ?: return
+        val triggerMs = System.currentTimeMillis() + minutes * 60_000L
         if (callTimestampMs > 0L) {
             CallNotificationTimestamp.saveReminderCallTimestamp(c, number, callTimestampMs)
         }
+        savePending(c, number, name, triggerMs, callTimestampMs)
+        arm(c, am, number, name, triggerMs, callTimestampMs)
+    }
+
+    private fun arm(c: Context, am: AlarmManager, number: String, name: String?, triggerMs: Long, callTimestampMs: Long) {
         val i = Intent(c, ReminderReceiver::class.java)
             .putExtra("number", number)
             .putExtra("name", name)
             .putExtra("callTimestamp", callTimestampMs)
         val pi = PendingIntent.getBroadcast(c, number.hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + minutes * 60_000L, pi)
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi)
+    }
+
+    private fun savePending(c: Context, number: String, name: String?, triggerMs: Long, callTimestampMs: Long) {
+        try {
+            val prefs = Sahl.prefs(c)
+            val arr = try { org.json.JSONArray(prefs.getString(PREF_PENDING, "[]")) } catch (_: Exception) { org.json.JSONArray() }
+            val out = org.json.JSONArray()
+            val key = Norm.phoneKey(number)
+            for (idx in 0 until arr.length()) {
+                val o = arr.optJSONObject(idx) ?: continue
+                if (Norm.phoneKey(o.optString("n")) != key) out.put(o)
+            }
+            out.put(org.json.JSONObject().put("n", number).put("nm", name ?: "").put("at", triggerMs).put("ct", callTimestampMs))
+            prefs.edit().putString(PREF_PENDING, out.toString()).apply()
+        } catch (_: Exception) { }
+    }
+
+    internal fun clearPending(c: Context, number: String) {
+        try {
+            val prefs = Sahl.prefs(c)
+            val arr = try { org.json.JSONArray(prefs.getString(PREF_PENDING, "[]")) } catch (_: Exception) { return }
+            val out = org.json.JSONArray()
+            val key = Norm.phoneKey(number)
+            for (idx in 0 until arr.length()) {
+                val o = arr.optJSONObject(idx) ?: continue
+                if (Norm.phoneKey(o.optString("n")) != key) out.put(o)
+            }
+            prefs.edit().putString(PREF_PENDING, out.toString()).apply()
+        } catch (_: Exception) { }
+    }
+
+    fun reschedulePending(c: Context) {
+        val am = c.getSystemService(AlarmManager::class.java) ?: return
+        val prefs = Sahl.prefs(c)
+        val arr = try { org.json.JSONArray(prefs.getString(PREF_PENDING, "[]")) } catch (_: Exception) { return }
+        if (arr.length() == 0) return
+        val now = System.currentTimeMillis()
+        val kept = org.json.JSONArray()
+        for (idx in 0 until arr.length()) {
+            val o = arr.optJSONObject(idx) ?: continue
+            val number = o.optString("n")
+            if (number.isBlank()) continue
+            val name = o.optString("nm").ifBlank { null }
+            val at = o.optLong("at", 0L)
+            val ct = o.optLong("ct", 0L)
+            val targetAt = if (at > now) at else now + 30_000L
+            kept.put(o.put("at", targetAt))
+            arm(c, am, number, name, targetAt, ct)
+        }
+        prefs.edit().putString(PREF_PENDING, kept.toString()).apply()
     }
 }
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val number = intent.getStringExtra("number") ?: return
+        Reminders.clearPending(ctx, number)
         val name = intent.getStringExtra("name")
         val callTimestampMs = CallNotificationTimestamp.consumeReminderCallTimestamp(
             ctx,
@@ -132,18 +191,40 @@ object PrayerSilence {
     @android.annotation.SuppressLint("MissingPermission")
     fun onRinging(c: Context, call: android.telecom.Call): Boolean {
         if (!inPrayer(c)) return false
+        val app = c.applicationContext
         val num = call.number()
-        if (allowFavorites(c) && num.isNotBlank() && Facts.of(c, num).starred) return false
+        if (allowFavorites(app) && num.isNotBlank()) {
+            // Check starred status off the main thread so Telecom callbacks never block.
+            io.execute {
+                val isFav = try { Facts.of(app, num).starred } catch (_: Exception) { false }
+                if (!isFav && call.st() == android.telecom.Call.STATE_RINGING) {
+                    applySilence(app, call, num)
+                }
+            }
+            return true
+        }
+        applySilence(app, call, num)
+        return true
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun applySilence(c: Context, call: android.telecom.Call, num: String) {
         val tm = c.getSystemService(TelecomManager::class.java)
-        try { tm?.silenceRinger() } catch (e: SecurityException) { }
+        try { tm?.silenceRinger() } catch (_: SecurityException) { }
         // Ringing can start a moment later — silence once more
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ try { tm?.silenceRinger() } catch (e: SecurityException) { } }, 700)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            try { tm?.silenceRinger() } catch (_: SecurityException) { }
+        }, 700)
         silenced = call
         if (autoReply(c) && num.isNotBlank()) {
-            val callTs = call.details.creationTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
-            call.reject(true, Sahl.wrap(c).getString(R.string.praying_reply))
-            Reminders.schedule(c, num, Lookup.caller(c, num).name, minutes(c) + 5, callTs)
+            val callTs = call.details?.creationTimeMillis?.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val replyText = Sahl.wrap(c).getString(R.string.praying_reply)
+            val delayMin = minutes(c) + 5
+            try { call.reject(true, replyText) } catch (_: Exception) { }
+            io.execute {
+                val name = Lookup.caller(c, num).name
+                Reminders.schedule(c, num, name, delayMin, callTs)
+            }
         }
-        return true
     }
 }

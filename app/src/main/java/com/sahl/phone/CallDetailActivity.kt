@@ -44,7 +44,8 @@ class CallDetailActivity : SahlActivity() {
         val facts: CallerFacts,
         val rows: List<Row>,
         val ref: Pair<Long, String>?,
-        val notesById: Map<Long, String>
+        val notesById: Map<Long, String>,
+        val lastSms: Union.LastSms? = null
     )
 
     private var dateFilter = 0          // 0 any · 1 today · 2 yesterday · 3 last 7 days · 4 last 30 days · 5 picked day
@@ -90,7 +91,6 @@ class CallDetailActivity : SahlActivity() {
 
     override fun onResume() {
         super.onResume()
-        Lookup.clear()
         load()
     }
 
@@ -99,10 +99,12 @@ class CallDetailActivity : SahlActivity() {
             var who = Lookup.caller(this, number)
             val facts = Facts.of(this, number)
             val ref = Data.contactForNumber(this, number)
+            val lastSms = Union.lastSms(this, number)
             val key = Norm.phoneKey(number)
             val rows = ArrayList<Row>()
             var cachedName: String? = null
             try {
+                val (sel, selArgs) = CallLogSql.suffixSelection(CallLog.Calls.NUMBER, number)
                 contentResolver.query(
                     CallLog.Calls.CONTENT_URI,
                     arrayOf(
@@ -113,8 +115,8 @@ class CallDetailActivity : SahlActivity() {
                         CallLog.Calls.DURATION,
                         CallLog.Calls.CACHED_NAME
                     ),
-                    null,
-                    null,
+                    sel,
+                    selArgs,
                     CallLog.Calls.DATE + " DESC"
                 )?.use {
                     while (it.moveToNext() && rows.size < 200) {
@@ -138,7 +140,7 @@ class CallDetailActivity : SahlActivity() {
                 Lookup.remember(this, number, cachedName)
                 who = Lookup.caller(this, number)
             }
-            runOnUiThread { build(who, facts, rows, ref, notesById) }
+            runOnUiThread { build(who, facts, rows, ref, notesById, lastSms) }
         }.start()
     }
 
@@ -155,7 +157,7 @@ class CallDetailActivity : SahlActivity() {
         }
     }
 
-    private fun rebuild() { last?.let { build(it.who, it.facts, it.rows, it.ref, it.notesById) } }
+    private fun rebuild() { last?.let { build(it.who, it.facts, it.rows, it.ref, it.notesById, it.lastSms) } }
 
     private fun borderedCard(): LinearLayout = card().apply {
         background = round(col(R.color.card), 22f, col(R.color.line))
@@ -204,9 +206,10 @@ class CallDetailActivity : SahlActivity() {
         facts: CallerFacts,
         allRows: List<Row>,
         ref: Pair<Long, String>?,
-        notesById: Map<Long, String>
+        notesById: Map<Long, String>,
+        lastSms: Union.LastSms? = null
     ) {
-        last = Loaded(who, facts, allRows, ref, notesById)
+        last = Loaded(who, facts, allRows, ref, notesById, lastSms)
 
         // Top app bar
         headerSlot.removeAllViews()
@@ -332,7 +335,38 @@ class CallDetailActivity : SahlActivity() {
 
         topContainer.addView(summaryCard, LinearLayout.LayoutParams(-1, -2))
 
-        // 2) Contact note card (if any)
+        // 2) Last SMS context chip (when SahlMessages is installed and has history)
+        if (lastSms != null) {
+            val smsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = round(col(R.color.card), 16f, col(R.color.line))
+                setPaddingRelative(px(14), px(10), px(14), px(10))
+                setOnClickListener {
+                    go(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number))))
+                }
+            }.press(16f)
+            smsRow.addView(icon(R.drawable.ic_chat, col(R.color.emerald), 18))
+            val smsText = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(px(10), 0, px(6), 0)
+            }
+            val smsPrefix = if (lastSms.outgoing) (if (rtl) "آخر رسالة (صادرة)" else "Last SMS (Sent)")
+                else (if (rtl) "آخر رسالة" else "Last SMS")
+            smsText.addView(text(smsPrefix, 11.5f, col(R.color.emerald), true))
+            smsText.addView(text(lastSms.body, 13.5f, col(R.color.text)).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            })
+            smsRow.addView(smsText, LinearLayout.LayoutParams(0, -2, 1f))
+            if (lastSms.dateMs > 0L) {
+                smsRow.addView(text(time(lastSms.dateMs), 11.5f, col(R.color.sub)))
+            }
+            topContainer.addView(smsRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
+        }
+
+        // 3) Contact note card (if any)
         val contactNote = facts.note
         if (!contactNote.isNullOrBlank()) {
             val c = borderedCard()
@@ -614,10 +648,13 @@ class CallDetailActivity : SahlActivity() {
                     val key = Norm.phoneKey(number)
                     val ids = ArrayList<Long>()
                     try {
-                        contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER), null, null, null)?.use {
+                        val (sel, selArgs) = CallLogSql.suffixSelection(CallLog.Calls.NUMBER, number)
+                        contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER), sel, selArgs, null)?.use {
                             while (it.moveToNext()) if (Norm.phoneKey(it.getString(1) ?: "") == key) ids.add(it.getLong(0))
                         }
-                        if (ids.isNotEmpty()) contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls._ID} IN (${ids.joinToString(",")})", null)
+                        for (chunk in CallLogSql.chunkIds(ids)) {
+                            contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls._ID} IN (${chunk.joinToString(",")})", null)
+                        }
                     } catch (e: Exception) { }
                     runOnUiThread { finish() }
                 }.start()

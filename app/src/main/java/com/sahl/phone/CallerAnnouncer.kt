@@ -59,4 +59,14 @@ object CallerAnnouncer {
         pendingText = null
         try { tts?.stop() } catch (e: Exception) { }
     }
+
+    fun shutdown() {
+        pendingText = null
+        ready = false
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) { }
+        tts = null
+    }
 }

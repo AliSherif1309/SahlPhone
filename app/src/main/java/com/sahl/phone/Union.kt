@@ -40,11 +40,13 @@ class UnionProvider : ContentProvider() {
                 }
                 "history" -> {
                     val out = MatrixCursor(arrayOf("number", "type", "date", "duration"))
-                    val key = Norm.phoneKey(uri.pathSegments.getOrNull(1) ?: return out)
+                    val raw = uri.pathSegments.getOrNull(1) ?: return out
+                    val key = Norm.phoneKey(raw)
                     if (key.isEmpty()) return out
+                    val (sel, selArgs) = CallLogSql.suffixSelection(CallLog.Calls.NUMBER, raw)
                     c.contentResolver.query(CallLog.Calls.CONTENT_URI,
                         arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION),
-                        null, null, CallLog.Calls.DATE + " DESC")?.use {
+                        sel, selArgs, CallLog.Calls.DATE + " DESC")?.use {
                         while (it.moveToNext() && out.count < limit) {
                             val n = it.getString(0) ?: continue
                             if (Norm.phoneKey(n) == key) out.addRow(arrayOf<Any>(n, it.getInt(1), it.getLong(2), it.getLong(3)))
@@ -85,8 +87,9 @@ class UnionProvider : ContentProvider() {
                     var who = Lookup.caller(c, num)
                     if (who.name == null) {
                         val key = Norm.phoneKey(num)
+                        val (sel, selArgs) = CallLogSql.suffixSelection(CallLog.Calls.NUMBER, num)
                         if (key.isNotEmpty()) c.contentResolver.query(CallLog.Calls.CONTENT_URI,
-                            arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME), null, null, CallLog.Calls.DATE + " DESC")?.use {
+                            arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME), sel, selArgs, CallLog.Calls.DATE + " DESC")?.use {
                             var checked = 0
                             while (it.moveToNext() && checked++ < 500) {
                                 val n = it.getString(0) ?: continue
@@ -148,11 +151,12 @@ object Facts {
         var lastType = 0
         var missedCount = 0
         if (key.isNotEmpty()) try {
+            val (sel, selArgs) = CallLogSql.suffixSelection(CallLog.Calls.NUMBER, number)
             c.contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.TYPE),
-                null,
-                null,
+                sel,
+                selArgs,
                 CallLog.Calls.DATE + " DESC"
             )?.use {
                 var seen = 0
@@ -186,5 +190,51 @@ object Facts {
             }
         } catch (e: Exception) { }
         return CallerFacts(count, last, note, starred, lastDurationSec, lastType, missedCount)
+    }
+}
+
+/** Cross-app Sahl Union read helpers (gracefully return null/empty when sibling app is absent). */
+object Union {
+    data class LastSms(val body: String, val dateMs: Long, val outgoing: Boolean)
+    data class VipContact(val contactId: Long, val name: String, val number: String)
+
+    fun lastSms(ctx: Context, number: String): LastSms? {
+        if (number.isBlank()) return null
+        return try {
+            val uri = Uri.parse("content://com.sahl.messages.union/history/" + Uri.encode(number) + "?limit=1")
+            ctx.contentResolver.query(uri, null, null, null, null)?.use { cur ->
+                if (!cur.moveToFirst()) return null
+                val bodyIdx = cur.getColumnIndex("body").takeIf { it >= 0 } ?: 0
+                val dateIdx = cur.getColumnIndex("date").takeIf { it >= 0 } ?: 1
+                val typeIdx = cur.getColumnIndex("type")
+                val body = cur.getString(bodyIdx)?.trim().orEmpty()
+                if (body.isEmpty()) return null
+                val dateMs = if (dateIdx < cur.columnCount) cur.getLong(dateIdx) else 0L
+                val outgoing = if (typeIdx >= 0) cur.getInt(typeIdx) == 2 else false
+                LastSms(body = body, dateMs = dateMs, outgoing = outgoing)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Queries Sahl Contacts Keep-in-Touch / VIP contacts when available. */
+    fun contactsVips(ctx: Context): List<VipContact> = try {
+        val out = ArrayList<VipContact>()
+        ctx.contentResolver.query(Uri.parse("${Sahl.CONTACTS_UNION}/vips"), null, null, null, null)?.use { cur ->
+            val idIdx = cur.getColumnIndex("id").takeIf { it >= 0 } ?: 0
+            val nameIdx = cur.getColumnIndex("name").takeIf { it >= 0 } ?: 1
+            val numIdx = cur.getColumnIndex("number").takeIf { it >= 0 } ?: 2
+            while (cur.moveToNext()) {
+                val id = if (idIdx < cur.columnCount) cur.getLong(idIdx) else 0L
+                val num = if (numIdx < cur.columnCount) cur.getString(numIdx)?.trim().orEmpty() else ""
+                if (num.isEmpty()) continue
+                val name = (if (nameIdx < cur.columnCount) cur.getString(nameIdx)?.trim() else null).orEmpty().ifEmpty { num }
+                out.add(VipContact(id, name, num))
+            }
+        }
+        out
+    } catch (_: Exception) {
+        emptyList()
     }
 }

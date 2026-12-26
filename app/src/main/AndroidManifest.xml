@@ -34,7 +34,6 @@
         <package android:name="com.sahl.home" />
         <package android:name="com.aly.sahlpdf" />
         <package android:name="com.sahl.pdf" />
-        <package android:name="com.sahl.home" />
         <package android:name="com.aly.trueqibla" />
         <package android:name="com.aly.sahlsync" />
         <package android:name="com.sahl.files" />
@@ -42,6 +41,7 @@
         <package android:name="com.sahl.camera" />
         <package android:name="com.sahl.messages" />
         <provider android:authorities="com.sahl.contacts.union" />
+        <provider android:authorities="com.sahl.messages.union" />
         <provider android:authorities="com.sahl.adhan.union" />
         <provider android:authorities="com.sahl.tools.union" />
         <package android:name="com.sahl.tools" />
