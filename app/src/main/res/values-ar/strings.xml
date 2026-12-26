@@ -292,4 +292,8 @@
     <string name="last_interaction">آخر تفاعل</string>
     <string name="last_interaction_summary">%1$s · %2$s</string>
     <string name="tap_to_edit_note">اضغط لإضافة ملاحظة</string>
+    <string name="outgoing_call">مكالمة صادرة</string>
+    <string name="active_call">مكالمة نشطة</string>
+    <string name="call_muted">تم الكتم</string>
+    <string name="sms_preview_label">رسالة</string>
 </resources>

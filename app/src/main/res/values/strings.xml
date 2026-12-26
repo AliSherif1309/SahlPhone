@@ -292,4 +292,8 @@
     <string name="last_interaction">Last interaction</string>
     <string name="last_interaction_summary">%1$s · %2$s</string>
     <string name="tap_to_edit_note">Tap to add note</string>
+    <string name="outgoing_call">Outgoing call</string>
+    <string name="active_call">Active call</string>
+    <string name="call_muted">Muted</string>
+    <string name="sms_preview_label">SMS</string>
 </resources>
