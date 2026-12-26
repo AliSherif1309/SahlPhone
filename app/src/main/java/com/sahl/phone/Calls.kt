@@ -374,6 +374,7 @@ object CallManager {
         return (a.supportedRouteMask and CallAudioState.ROUTE_WIRED_HEADSET) != 0
     }
 
+    @android.annotation.SuppressLint("NewApi")
     private fun CallEndpoint.kindOrNull(): AudioOutputKind? = kindFromEndpointType(endpointType)
 
     private fun cancelPendingRouteVerify() {
@@ -595,6 +596,7 @@ object CallManager {
     }
 
     @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("NewApi")
     private fun executeRouteStep(
         svc: SahlInCallService,
         target: AudioRouteTarget,

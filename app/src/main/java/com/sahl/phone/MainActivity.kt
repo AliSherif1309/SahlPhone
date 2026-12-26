@@ -263,12 +263,13 @@ class MainActivity : SahlActivity() {
         callLogObserverRegistered = false
     }
 
+    @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun registerUnionReceiver() {
         if (unionReceiverRegistered) return
         try {
             val filter = android.content.IntentFilter(Sahl.ACTION_EVENT)
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(unionReceiver, filter, Sahl.PERMISSION, null, RECEIVER_NOT_EXPORTED)
+                registerReceiver(unionReceiver, filter, Sahl.PERMISSION, null, RECEIVER_EXPORTED)
             } else {
                 registerReceiver(unionReceiver, filter, Sahl.PERMISSION, null)
             }
