@@ -69,6 +69,7 @@ class InCallActivity : SahlActivity() {
     private lateinit var prayerTv: TextView
     private lateinit var heldTv: TextView
     private lateinit var btRecoveryTv: TextView
+    private lateinit var lastSmsPillTv: TextView
     private lateinit var extraRow: LinearLayout
     private lateinit var avatarLetter: TextView
     private lateinit var avatarImg: ImageView
@@ -251,6 +252,15 @@ class InCallActivity : SahlActivity() {
         topHeader.addView(numberTv)
         topHeader.addView(statusTv)
         topHeader.addView(simBadgeTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(5) })
+        lastSmsPillTv = text("", 12f, soft).apply {
+            gravity = Gravity.CENTER
+            background = round(0x22FFFFFF, 14f, glassStroke)
+            setPadding(px(12), px(4), px(12), px(4))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        topHeader.addView(lastSmsPillTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(5) })
         root.addView(topHeader, LinearLayout.LayoutParams(-1, -2))
 
         // Flexible middle container between pinned header and pinned bottom controls.
@@ -1494,7 +1504,10 @@ class InCallActivity : SahlActivity() {
     override fun onPause() {
         super.onPause()
         visible = false
-        if (!previewMode) isForeground = false
+        if (!previewMode) {
+            isForeground = false
+            prox?.release()
+        }
         main.removeCallbacks(tick)
     }
 
@@ -1616,9 +1629,10 @@ class InCallActivity : SahlActivity() {
             heldTv.visibility = View.GONE
         }
 
-        // Screen off near the ear, only for earpiece calls
-        val nearEar = st == Call.STATE_ACTIVE && CallManager.isEarpiece()
-        if (nearEar) prox?.acquire(3 * 3600_000L) else prox?.release()
+        // Screen off near the ear for earpiece calls (dialing, connecting, and active)
+        val nearEar = (st == Call.STATE_ACTIVE || st == Call.STATE_DIALING || st == Call.STATE_CONNECTING) &&
+            CallManager.isEarpiece()
+        if (visible && nearEar) prox?.acquire(3 * 3600_000L) else prox?.release()
         renderStatus()
     }
 
@@ -1626,6 +1640,7 @@ class InCallActivity : SahlActivity() {
     private fun loadFacts(num: String) {
         latestCallerFacts = null
         latestCallerNote = null
+        lastSmsPillTv.visibility = View.GONE
         warnTv.visibility = View.GONE
         currentWarnDanger = false
         warnCard.background = round(cardFill, 16f, cardStroke)
@@ -1645,10 +1660,18 @@ class InCallActivity : SahlActivity() {
             val f = Facts.of(this, num)
             val latestNote = CallNotes.latestForNumber(this, num) ?: f.note
             val warn = try { Warning.of(this, num, Lookup.caller(this, num).name, f) } catch (e: Exception) { null }
+            val sms = Union.lastSms(this, num)
             runOnUiThread {
                 if (shownNumber != num) return@runOnUiThread
                 latestCallerFacts = f
                 latestCallerNote = latestNote
+                if (sms != null) {
+                    val prefix = if (rtl) "رسالة: " else "SMS: "
+                    lastSmsPillTv.text = prefix + sms.body
+                    lastSmsPillTv.visibility = View.VISIBLE
+                } else {
+                    lastSmsPillTv.visibility = View.GONE
+                }
                 if (warn != null) {
                     warnTv.text = warn.first
                     currentWarnDanger = warn.second

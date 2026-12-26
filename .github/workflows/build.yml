@@ -58,6 +58,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Unit tests
+        run: gradle testDebugUnitTest --no-daemon
       - name: Build
         run: |
           set -o pipefail
@@ -66,16 +68,31 @@ jobs:
             exit 1; }
         env:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-      - name: Name the APK and notes
+      - name: Name the APK, checksums, and notes
+        id: meta
         env:
           MSG: ${{ github.event.head_commit.message }}
         run: |
-          cp app/build/outputs/apk/release/*.apk SahlPhone-v1.${{ github.run_number }}.apk
-          printf '%s\n' "$MSG" | head -n 1 > notes.txt
+          VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | sed 's/.*"\([^"]*\)".*/\1/')
+          if [ -z "$VER" ]; then VER="1.${{ github.run_number }}"; fi
+          APK="SahlPhone-v${VER}.apk"
+          cp app/build/outputs/apk/release/*.apk "$APK"
+          sha256sum "$APK" > SHA256SUMS.txt
+          printf '%s\n\n' "$MSG" | head -n 1 > notes.txt
+          echo '```' >> notes.txt
+          cat SHA256SUMS.txt >> notes.txt
+          echo '```' >> notes.txt
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.${{ github.run_number }}
-          name: Sahl Phone v1.${{ github.run_number }}
+          tag_name: v${{ steps.meta.outputs.ver }}
+          name: Sahl Phone v${{ steps.meta.outputs.ver }}
           body_path: notes.txt
-          files: SahlPhone-v1.${{ github.run_number }}.apk
+          files: |
+            ${{ steps.meta.outputs.apk }}
+            SHA256SUMS.txt
           make_latest: true
+      - name: Cleanup signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

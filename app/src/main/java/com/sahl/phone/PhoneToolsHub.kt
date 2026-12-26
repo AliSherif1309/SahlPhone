@@ -228,7 +228,7 @@ object PhoneBackup {
                 is Set<*> -> editor.putStringSet(key, LinkedHashSet(value as Set<String>))
             }
         }
-        editor.apply()
+        editor.commit()
         return parsed.entries.size
     }
 }
@@ -349,6 +349,22 @@ object PhoneHealthCheck {
                 fixAction = { act -> fixCorePermissions(act, missingCore) }
             )
         )
+
+        // 6. Bluetooth headset names (API 31+)
+        if (Build.VERSION.SDK_INT >= 31) {
+            val btOk = context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            items.add(
+                HealthItem(
+                    id = "bluetooth",
+                    title = if (ar) "أسماء سماعات البلوتوث" else "Bluetooth Headset Names",
+                    subtitle = if (ar) "لعرض اسم السماعة المتصلة أثناء المكالمة" else "Shows the connected Bluetooth device name in calls",
+                    ready = btOk,
+                    fixAction = { act ->
+                        act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQ_PERMS)
+                    }
+                )
+            )
+        }
 
         return items
     }

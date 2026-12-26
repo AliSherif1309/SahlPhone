@@ -688,7 +688,11 @@ class BootReceiver : BroadcastReceiver() {
             action == Intent.ACTION_TIME_CHANGED ||
             action == Intent.ACTION_TIMEZONE_CHANGED
         ) {
-            SilatAlRahimScheduler.syncSchedule(ctx.applicationContext)
+            val app = ctx.applicationContext
+            SilatAlRahimScheduler.syncSchedule(app)
+            WeeklySummary.schedule(app)
+            Reminders.reschedulePending(app)
+            PrayerMissed.rescheduleIfPending(app)
         }
     }
 }

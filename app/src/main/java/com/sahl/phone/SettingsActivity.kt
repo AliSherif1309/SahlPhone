@@ -533,6 +533,8 @@ class SettingsActivity : SahlActivity() {
                                 positiveText = if (isAr) "استعادة" else "Restore",
                                 onPositive = {
                                     val restored = PhoneBackup.applyBackup(Sahl.prefs(this), parsed)
+                                    CallNotes.invalidateCache()
+                                    Lookup.clear()
                                     val doneMsg = if (isAr) {
                                         "تمت استعادة $restored عنصر بنجاح"
                                     } else {

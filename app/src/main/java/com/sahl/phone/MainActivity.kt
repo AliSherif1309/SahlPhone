@@ -69,6 +69,19 @@ class MainActivity : SahlActivity() {
     private val recentsGen = AtomicInteger(0)
     private val topInsertionGuard = TopInsertionTapGuard(350L)
     private var callLogObserverRegistered = false
+    private var unionReceiverRegistered = false
+    private val unionReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(ctx: android.content.Context, intent: Intent) {
+            if (intent.getStringExtra(Sahl.EXTRA_EVENT) == Sahl.EVENT_CONTACTS_CHANGED) {
+                Lookup.clear()
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        load()
+                    }
+                }
+            }
+        }
+    }
     private val callLogRefreshRunnable = Runnable {
         if (!isFinishing && !isDestroyed) loadRecentsTwoStage()
     }
@@ -126,8 +139,39 @@ class MainActivity : SahlActivity() {
         }
         root.addView(tabBar)
         setContentView(root)
+        // Edge-to-edge bottom seam fix: let tabBar absorb the navigation bar inset so card color fills cleanly.
+        val tabPadL = tabBar.paddingLeft
+        val tabPadT = tabBar.paddingTop
+        val tabPadR = tabBar.paddingRight
+        val tabPadB = tabBar.paddingBottom
+        val rootPadL = root.paddingLeft
+        val rootPadT = root.paddingTop
+        val rootPadR = root.paddingRight
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val (il, it, ir, ib) = if (Build.VERSION.SDK_INT >= 30) {
+                val ins = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout() or
+                        android.view.WindowInsets.Type.ime()
+                )
+                intArrayOf(ins.left, ins.top, ins.right, ins.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                intArrayOf(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+                )
+            }
+            v.setPadding(rootPadL + il, rootPadT + it, rootPadR + ir, 0)
+            tabBar.setPadding(tabPadL, tabPadT, tabPadR, tabPadB + ib)
+            insets
+        }
+        root.requestApplyInsets()
         systemBars(col(R.color.bg), !night)
         window.navigationBarColor = col(R.color.card)
+        registerUnionReceiver()
 
         handleIntent(intent)
         if (RecentsStore.snapshot().isEmpty()) {
@@ -180,6 +224,7 @@ class MainActivity : SahlActivity() {
         updates.onPause()
         mainHandler.removeCallbacks(callLogRefreshRunnable)
         unregisterCallLogObserver()
+        unregisterUnionReceiver()
         RecentsStore.listeners.remove(recentsStoreListener)
         CallNotes.listeners.remove(callNotesListener)
         CallManager.listeners.remove(callListener)
@@ -189,6 +234,7 @@ class MainActivity : SahlActivity() {
         super.onDestroy()
         mainHandler.removeCallbacks(callLogRefreshRunnable)
         unregisterCallLogObserver()
+        unregisterUnionReceiver()
         RecentsStore.listeners.remove(recentsStoreListener)
         CallNotes.listeners.remove(callNotesListener)
         recentsIo.shutdownNow()
@@ -217,6 +263,25 @@ class MainActivity : SahlActivity() {
         callLogObserverRegistered = false
     }
 
+    private fun registerUnionReceiver() {
+        if (unionReceiverRegistered) return
+        try {
+            val filter = android.content.IntentFilter(Sahl.ACTION_EVENT)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(unionReceiver, filter, Sahl.PERMISSION, null, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(unionReceiver, filter, Sahl.PERMISSION, null)
+            }
+            unionReceiverRegistered = true
+        } catch (_: Exception) { }
+    }
+
+    private fun unregisterUnionReceiver() {
+        if (!unionReceiverRegistered) return
+        try { unregisterReceiver(unionReceiver) } catch (_: Exception) { }
+        unionReceiverRegistered = false
+    }
+
     private fun renderCallBar() {
         val call = CallManager.primary()
         if (call == null) { callBar.visibility = View.GONE; return }
@@ -230,6 +295,7 @@ class MainActivity : SahlActivity() {
 
     private fun askPermissions() {
         val p = perms.toMutableList()
+        if (Build.VERSION.SDK_INT >= 31) p.add(Manifest.permission.BLUETOOTH_CONNECT)
         if (Build.VERSION.SDK_INT >= 33) p.add(Manifest.permission.POST_NOTIFICATIONS)
         requestPermissions(p.toTypedArray(), 1)
     }
@@ -568,7 +634,22 @@ class MainActivity : SahlActivity() {
         }
         box.addView(numTv); box.addView(hint)
         val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_LTR; gravity = Gravity.CENTER_HORIZONTAL }
-        val letters = mapOf('2' to "ABC", '3' to "DEF", '4' to "GHI", '5' to "JKL", '6' to "MNO", '7' to "PQRS", '8' to "TUV", '9' to "WXYZ", '0' to "+")
+        val letters = if (rtl) mapOf(
+            '1' to "بريد",
+            '2' to "ABC · ابتث",
+            '3' to "DEF · جحخ",
+            '4' to "GHI · دذرز",
+            '5' to "JKL · سشصض",
+            '6' to "MNO · طظعغ",
+            '7' to "PQRS · فـقـكـل",
+            '8' to "TUV · منه",
+            '9' to "WXYZ · وي",
+            '0' to "+"
+        ) else mapOf(
+            '1' to "VM",
+            '2' to "ABC", '3' to "DEF", '4' to "GHI", '5' to "JKL",
+            '6' to "MNO", '7' to "PQRS", '8' to "TUV", '9' to "WXYZ", '0' to "+"
+        )
         for (row in listOf("123", "456", "789", "*0#")) {
             val r = LinearLayout(this).apply { gravity = Gravity.CENTER }
             for (ch in row) {
@@ -576,6 +657,11 @@ class MainActivity : SahlActivity() {
                     orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = oval(col(R.color.tonal))
                     setOnClickListener { typed += ch; performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); refreshPad() }
                     if (ch == '0') setOnLongClickListener { typed += "+"; refreshPad(); true }
+                    if (ch == '1') setOnLongClickListener {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        dialVoicemail()
+                        true
+                    }
                     if (ch in '2'..'9') setOnLongClickListener {
                         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                         val slot = SpeedDial.get(this@MainActivity, ch)
@@ -595,7 +681,11 @@ class MainActivity : SahlActivity() {
                     }
                 }.press(circle = true)
                 k.addView(text(ch.toString(), 26f, col(R.color.text)).apply { gravity = Gravity.CENTER })
-                k.addView(text(letters[ch] ?: " ", 9f, col(R.color.sub)).apply { gravity = Gravity.CENTER; letterSpacing = 0.15f })
+                k.addView(text(letters[ch] ?: " ", if (rtl && ch in '2'..'9') 7.5f else 9f, col(R.color.sub)).apply {
+                    gravity = Gravity.CENTER
+                    letterSpacing = if (rtl) 0f else 0.15f
+                    maxLines = 1
+                })
                 r.addView(k, LinearLayout.LayoutParams(px(64), px(64)).apply { setMargins(px(12), px(4), px(12), px(4)) })
             }
             pad.addView(r)
@@ -621,6 +711,17 @@ class MainActivity : SahlActivity() {
         box.addView(pad); box.addView(actions)
         content.addView(box)
         refreshPad()
+    }
+
+    private fun dialVoicemail() {
+        val vm = try {
+            getSystemService(android.telephony.TelephonyManager::class.java)?.voiceMailNumber
+        } catch (_: SecurityException) { null }
+        if (!vm.isNullOrBlank()) {
+            call(vm)
+        } else {
+            go(Intent("com.android.phone.CallFeaturesSetting.ADD_VOICEMAIL"))
+        }
     }
 
     private var padRefresh: () -> Unit = {}
@@ -1140,7 +1241,7 @@ class MainActivity : SahlActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, px(2), 0, px(8))
         }
-        val prevBtn = text("‹", 20f, col(R.color.emerald), true).apply {
+        val prevBtn = text(if (arabic) "›" else "‹", 20f, col(R.color.emerald), true).apply {
             gravity = Gravity.CENTER
             background = round(col(R.color.tonal), 16f)
             setPadding(px(12), px(4), px(12), px(4))
@@ -1153,7 +1254,7 @@ class MainActivity : SahlActivity() {
         val hijriMonthTv = text("", 12f, col(R.color.sub), false).apply { gravity = Gravity.CENTER }
         monthCenter.addView(gregMonthTv)
         monthCenter.addView(hijriMonthTv)
-        val nextBtn = text("›", 20f, col(R.color.emerald), true).apply {
+        val nextBtn = text(if (arabic) "‹" else "›", 20f, col(R.color.emerald), true).apply {
             gravity = Gravity.CENTER
             background = round(col(R.color.tonal), 16f)
             setPadding(px(12), px(4), px(12), px(4))
@@ -2347,33 +2448,6 @@ class MainActivity : SahlActivity() {
             return swipe
         }
     }
-
-    private inner class EntryAdapter(val list: List<Entry>) : BaseAdapter() {
-        override fun getCount() = list.size
-        override fun getItem(p: Int) = list[p]
-        override fun getItemId(p: Int) = p.toLong()
-        override fun getView(p: Int, cv: View?, parent: ViewGroup): View {
-            val e = list[p]
-            val row = personRow(e.name, e.number, col(R.color.text), e.name, e.photo, if (e.starred) R.drawable.ic_star else 0, col(R.color.gold))
-            row.setOnClickListener { call(e.number) }
-            row.setOnLongClickListener {
-                sheet(e.name, listOf(
-                    Triple(R.drawable.ic_call, getString(R.string.call)) { call(e.number) },
-                    Triple(R.drawable.ic_chat, getString(R.string.message)) { sms(e.number) },
-                    Triple(R.drawable.ic_bell, getString(R.string.remind_me)) { remind(e.number, e.name) },
-                    Triple(R.drawable.ic_copy, getString(R.string.copy)) {
-                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("number", e.number)); toast(R.string.copied)
-                    }
-                )); true
-            }
-            return swipe(row, e.number)
-        }
-    }
-
-    private fun swipe(row: View, number: String): View =
-        if (number.isBlank()) row
-        else SwipeRow(this, row, col(R.color.bg), R.drawable.ic_call, col(R.color.ok), { call(number) },
-            R.drawable.ic_chat, col(R.color.emerald), { sms(number) })
 
     private fun initial(name: String) = Norm.section(name).let { if (it == "#") "" else it }
 
