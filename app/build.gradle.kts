@@ -9,8 +9,8 @@ android {
         applicationId = "com.sahl.phone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 96
-        versionName = "1.96"
+        versionCode = 97
+        versionName = "1.97"
     }
     // Release key comes from GitHub secrets (never stored in the repo)
     val ks = System.getenv("KEYSTORE_FILE")
