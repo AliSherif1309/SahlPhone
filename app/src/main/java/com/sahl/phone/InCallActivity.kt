@@ -91,6 +91,9 @@ class InCallActivity : SahlActivity() {
     private lateinit var simBadgeTv: TextView
     private lateinit var bannerRow: LinearLayout
     private lateinit var prayerTv: TextView
+    private lateinit var prayerWindowBanner: LinearLayout
+    private lateinit var prayerWindowBannerTv: TextView
+    private lateinit var prayerQuickReplyPill: LinearLayout
     private lateinit var heldTv: TextView
     private lateinit var btRecoveryTv: TextView
 
@@ -177,6 +180,8 @@ class InCallActivity : SahlActivity() {
     private var latestCallerSms: String? = null
     private var lastAppliedPlan: CallScreenLayoutPlan? = null
     private var renderedPrayerChipPromoted: Boolean? = null
+    private var renderedPrayerFriday: Boolean? = null
+    private var currentPrayerPrompt: PrayerReplyPrompt = PrayerReplyPrompt.HIDDEN
     private var prayerStateCheckedCall: Call? = null
     private var audioSheetDialog: android.app.Dialog? = null
 
@@ -310,6 +315,26 @@ class InCallActivity : SahlActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
+        prayerWindowBannerTv = text(getString(R.string.prayer_window_badge), 11.5f, gold, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPaddingRelative(px(6), 0, 0, 0)
+        }
+        prayerWindowBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xD90B3D2E.toInt())
+                cornerRadius = 16f * dp
+                setStroke(px(1), 0xCCF5C84C.toInt())
+            }
+            setPadding(px(12), px(5), px(12), px(5))
+            visibility = View.GONE
+            addView(icon(R.drawable.ic_moon, gold, 14), LinearLayout.LayoutParams(px(14), px(14)))
+            addView(prayerWindowBannerTv)
+        }
+        bannerRow.addView(prayerWindowBanner, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(4) })
+
         prayerTv = glassPill(getString(R.string.silenced_prayer), 0x33D4AF37, gold, gold).apply {
             visibility = View.GONE
         }
@@ -657,6 +682,35 @@ class InCallActivity : SahlActivity() {
             clipToPadding = false
             setPadding(0, px(4), 0, 0)
         }
+        prayerQuickReplyPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            val bg = GradientDrawable().apply {
+                setColor(0xE60E4D3B.toInt())
+                cornerRadius = 24f * dp
+                setStroke(px(1), 0xDDF5C84C.toInt())
+            }
+            val mask = round(0xFF000000.toInt(), 24f)
+            background = RippleDrawable(ColorStateList.valueOf(0x44F5C84C), bg, mask)
+            setPadding(px(18), px(10), px(18), px(10))
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            addView(icon(R.drawable.ic_moon, gold, 17), LinearLayout.LayoutParams(px(17), px(17)).apply { marginEnd = px(8) })
+            addView(text(getString(R.string.prayer_quick_reply_action), 13.5f, white, true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                val msg = currentPrayerPrompt.replyMessage.ifBlank {
+                    PrayerReplyStore.effectiveMessage(this@InCallActivity, rtl)
+                }
+                sendQuickReplyAndDecline(msg)
+            }
+        }
+        box.addView(prayerQuickReplyPill, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = px(10) })
+
         ringExtraRow = LinearLayout(this).apply { gravity = Gravity.CENTER }
         ringExtraRow.addView(smallAction(R.drawable.ic_chat, R.string.reply) {
             if (previewMode) openPreviewQuickReplies() else replyAndDecline()
@@ -1903,6 +1957,8 @@ class InCallActivity : SahlActivity() {
             imeVisible && noteOpen -> View.GONE
             else -> View.VISIBLE
         }
+        prayerWindowBanner.visibility = View.GONE
+        prayerQuickReplyPill.visibility = View.GONE
         prayerTv.visibility = View.GONE
         heldTv.visibility = View.GONE
         btRecoveryTv.visibility = View.GONE
@@ -2049,13 +2105,20 @@ class InCallActivity : SahlActivity() {
             refreshIncomingPrayerQuickReply(call)
         } else {
             prayerStateCheckedCall = null
+            currentPrayerPrompt = PrayerReplyPrompt.HIDDEN
+            prayerWindowBanner.visibility = View.GONE
+            prayerQuickReplyPill.visibility = View.GONE
         }
         activeBox.visibility = when {
             ringing -> View.GONE
             imeVisible && noteOpen -> View.GONE
             else -> View.VISIBLE
         }
-        prayerTv.visibility = if (ringing && PrayerSilence.silenced === call) View.VISIBLE else View.GONE
+        prayerTv.visibility = if (
+            ringing &&
+            PrayerSilence.silenced === call &&
+            prayerWindowBanner.visibility != View.VISIBLE
+        ) View.VISIBLE else View.GONE
         btRecoveryTv.visibility = if (!ringing && CallManager.btReconnecting) View.VISIBLE else View.GONE
         if (st == Call.STATE_SELECT_PHONE_ACCOUNT && askedSim !== call) {
             askedSim = call
@@ -2656,27 +2719,31 @@ class InCallActivity : SahlActivity() {
             }
     }
 
-    private fun renderIncomingQuickReplies(promotePrayer: Boolean) {
+    private fun renderIncomingQuickReplies(promotePrayer: Boolean, state: SahlPrayerState = SahlPrayerState.UNAVAILABLE) {
         if (!::quickReplyRow.isInitialized) return
-        if (renderedPrayerChipPromoted == promotePrayer) return
+        val isFri = state.isFriday
+        if (renderedPrayerChipPromoted == promotePrayer && renderedPrayerFriday == isFri) return
         renderedPrayerChipPromoted = promotePrayer
+        renderedPrayerFriday = isFri
         val baseReplies = listOf(
             getString(R.string.quick_reply_chip_on_way),
             getString(R.string.quick_reply_chip_shortly),
             getString(R.string.quick_reply_chip_meeting)
         )
-        val effectiveState = if (promotePrayer) {
-            SahlPrayerState(available = true, inPrayerWindow = true, gentleRemembranceEnabled = true)
+        val prompt = if (promotePrayer) {
+            PrayerReplyStore.resolvePrompt(this, state, rtl)
         } else {
-            SahlPrayerState.UNAVAILABLE
+            PrayerReplyPrompt.HIDDEN
         }
-        val chips = IncomingQuickReplyPolicy.buildChips(
-            baseReplies = baseReplies,
-            state = effectiveState,
-            localGentleRemembranceEnabled = promotePrayer,
-            prayerChipLabel = getString(R.string.quick_reply_chip_prayer),
-            prayerSmsBody = getString(R.string.quick_reply_sms_prayer)
-        )
+        val chips = ArrayList<QuickReplyChipItem>(baseReplies.size + 3)
+        if (prompt.shouldShow) {
+            chips.addAll(prompt.presets)
+        }
+        for (reply in baseReplies) {
+            if (reply.isNotBlank()) {
+                chips.add(QuickReplyChipItem(label = reply, smsBody = reply, isPrayerPromoted = false))
+            }
+        }
         quickReplyRow.removeAllViews()
         chips.forEachIndexed { idx, chip ->
             quickReplyRow.addView(
@@ -2695,28 +2762,35 @@ class InCallActivity : SahlActivity() {
         }
     }
 
+    private fun applyPrayerWindowUi(state: SahlPrayerState) {
+        val prompt = PrayerReplyStore.resolvePrompt(this, state, rtl)
+        currentPrayerPrompt = prompt
+        if (prompt.shouldShow) {
+            prayerWindowBannerTv.text = prompt.bannerLabel
+            prayerWindowBanner.visibility = View.VISIBLE
+            prayerQuickReplyPill.visibility = View.VISIBLE
+            prayerTv.visibility = View.GONE
+            renderIncomingQuickReplies(promotePrayer = true, state = state)
+        } else {
+            prayerWindowBanner.visibility = View.GONE
+            prayerQuickReplyPill.visibility = View.GONE
+            renderIncomingQuickReplies(promotePrayer = false, state = SahlPrayerState.UNAVAILABLE)
+        }
+    }
+
     private fun refreshIncomingPrayerQuickReply(call: Call) {
-        val localEnabled = SilatAlRahimStore.isGentleRemembranceEnabled(this)
-        if (!localEnabled) {
-            renderIncomingQuickReplies(promotePrayer = false)
+        if (!PrayerReplyStore.isEnabled(this)) {
+            applyPrayerWindowUi(SahlPrayerState.UNAVAILABLE)
             return
         }
-        val cachedPromote = IncomingQuickReplyPolicy.shouldPromotePrayerChip(
-            state = SahlPrayerStateClient.peekCached(),
-            localGentleRemembranceEnabled = true
-        )
-        renderIncomingQuickReplies(promotePrayer = cachedPromote)
+        applyPrayerWindowUi(SahlPrayerStateClient.peekCached())
         if (prayerStateCheckedCall === call) return
         prayerStateCheckedCall = call
         SahlPrayerStateClient.refreshAsync(this) { state ->
             if (isFinishing || isDestroyed) return@refreshAsync
             val primary = CallManager.primary()
             if (primary !== call || primary.st() != Call.STATE_RINGING) return@refreshAsync
-            val promote = IncomingQuickReplyPolicy.shouldPromotePrayerChip(
-                state = state,
-                localGentleRemembranceEnabled = SilatAlRahimStore.isGentleRemembranceEnabled(this)
-            )
-            renderIncomingQuickReplies(promotePrayer = promote)
+            applyPrayerWindowUi(state)
         }
     }
 
@@ -2729,7 +2803,18 @@ class InCallActivity : SahlActivity() {
             ).show()
             return
         }
-        CallManager.primary()?.reject(true, msg)
+        val call = CallManager.primary() ?: return
+        val num = call.number()
+        try {
+            call.reject(true, msg)
+        } catch (_: Throwable) {
+            try { call.reject(false, null) } catch (_: Throwable) { }
+            if (num.isNotBlank()) {
+                try {
+                    startActivity(PrayerReplyStore.buildSafeSmsIntent(num, msg))
+                } catch (_: Throwable) { }
+            }
+        }
     }
 
     private fun scheduleQuickRemindAndDecline(minutes: Int) {
