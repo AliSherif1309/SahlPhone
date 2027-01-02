@@ -56,6 +56,51 @@ class PostCallActivity : SahlActivity() {
         box.addView(text(title, 20f, col(R.color.text), true))
         box.addView(text(getString(R.string.call_ended_dur, durStr), 13f, col(R.color.emerald)).apply { setPadding(0, px(2), 0, px(if (existingNote.isNullOrBlank()) 14 else 8)) })
 
+        val isAr = resources.configuration.locales[0].language == "ar"
+        val prayerReplyCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = round(0x220E4D3B, 16f, col(R.color.gold))
+            setPadding(px(12), px(10), px(12), px(10))
+            visibility = View.GONE
+        }
+        val prayerBannerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        prayerBannerRow.addView(icon(R.drawable.ic_moon, col(R.color.gold), 16), LinearLayout.LayoutParams(px(16), px(16)).apply { marginEnd = px(8) })
+        val prayerBannerTv = text("", 12.5f, col(R.color.gold), true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        prayerBannerRow.addView(prayerBannerTv, LinearLayout.LayoutParams(0, -2, 1f))
+        prayerReplyCard.addView(prayerBannerRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
+        var activePrayerMessage = PrayerReplyPolicy.defaultMessage(isAr)
+        val sendPrayerChip = pillButton(getString(R.string.prayer_post_call_reply), PillStyle.PRIMARY) {
+            try {
+                startActivity(PrayerReplyStore.buildSafeSmsIntent(number, activePrayerMessage))
+            } catch (_: Exception) {
+                toast(R.string.copied)
+            }
+            finish()
+        }
+        prayerReplyCard.addView(sendPrayerChip, LinearLayout.LayoutParams(-1, -2))
+        box.addView(prayerReplyCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(12) })
+
+        fun applyPrayerState(state: SahlPrayerState) {
+            val prompt = PrayerReplyStore.resolvePrompt(this, state, isAr)
+            if (prompt.shouldShow) {
+                activePrayerMessage = prompt.replyMessage
+                prayerBannerTv.text = prompt.bannerLabel
+                prayerReplyCard.visibility = View.VISIBLE
+            } else {
+                prayerReplyCard.visibility = View.GONE
+            }
+        }
+        applyPrayerState(SahlPrayerStateClient.peekCached())
+        SahlPrayerStateClient.refreshAsync(this) { state ->
+            if (!isFinishing && !isDestroyed) applyPrayerState(state)
+        }
+
         val openNoteDialog: () -> Unit = {
             val current = CallNotes.get(this, number, callTs, backfill = false) ?: ""
             sahlNoteDialog(getString(R.string.call_note), current, onSave = { txt ->

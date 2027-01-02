@@ -162,6 +162,48 @@ class SettingsActivity : SahlActivity() {
         calls.addView(minsRow)
         addToggle(calls, R.string.prayer_allow_fav, "prayer_allow_fav", true, enabled = adhanOk)
         addToggle(calls, R.string.prayer_auto_reply, "prayer_auto_reply", false, enabled = adhanOk)
+        addDivider(calls)
+        val prayerReplyOn = PrayerReplyStore.isEnabled(this)
+        calls.addView(
+            sahlToggleRow(
+                getString(R.string.prayer_quick_reply_title),
+                prayerReplyOn,
+                subtitle = getString(R.string.prayer_quick_reply_desc)
+            ) { on ->
+                PrayerReplyStore.setEnabled(this@SettingsActivity, on)
+            }
+        )
+        val prayerMsgPreview = text(
+            PrayerReplyStore.effectiveMessage(this, ar),
+            13f,
+            col(R.color.sub)
+        ).apply {
+            setPadding(px(4), px(2), px(4), px(8))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        calls.addView(prayerMsgPreview)
+        calls.addView(pillButton(getString(R.string.prayer_quick_reply_edit), PillStyle.TONAL) {
+            val et = EditText(this@SettingsActivity).apply {
+                setText(PrayerReplyStore.customMessage(this@SettingsActivity, ar))
+                hint = getString(R.string.prayer_quick_reply_hint)
+                typeface = font; textSize = 14.5f; minLines = 3
+                setTextColor(col(R.color.text)); setHintTextColor(col(R.color.sub))
+                background = round(col(R.color.tonal), 16f, col(R.color.line))
+                gravity = Gravity.TOP or Gravity.START
+                setPadding(px(14), px(12), px(14), px(12))
+            }
+            sahlAlertDialog(
+                title = getString(R.string.prayer_quick_reply_title),
+                contentView = et,
+                positiveText = getString(R.string.save),
+                onPositive = {
+                    PrayerReplyStore.setCustomMessage(this@SettingsActivity, ar, et.text.toString())
+                    prayerMsgPreview.text = PrayerReplyStore.effectiveMessage(this@SettingsActivity, ar)
+                },
+                negativeText = getString(R.string.cancel)
+            )
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(4) })
 
         addDivider(calls)
         calls.addView(subLabel(R.string.call_guard))

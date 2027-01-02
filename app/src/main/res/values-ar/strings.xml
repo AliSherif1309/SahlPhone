@@ -296,4 +296,11 @@
     <string name="active_call">مكالمة نشطة</string>
     <string name="call_muted">تم الكتم</string>
     <string name="sms_preview_label">رسالة</string>
+    <string name="prayer_window_badge">الصلاة قائمة</string>
+    <string name="prayer_quick_reply_action">في الصلاة — رد برسالة</string>
+    <string name="prayer_post_call_reply">إرسال اعتذار الصلاة</string>
+    <string name="prayer_quick_reply_title">الرد اللطيف وقت الصلاة</string>
+    <string name="prayer_quick_reply_desc">إظهار شارة هادئة وزر رد لطيف بلمسة واحدة أثناء وقت الصلاة</string>
+    <string name="prayer_quick_reply_edit">تعديل رسالة الصلاة</string>
+    <string name="prayer_quick_reply_hint">اتركه فارغًا لاستخدام الرسالة الافتراضية اللطيفة</string>
 </resources>

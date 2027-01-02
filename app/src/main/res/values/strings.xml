@@ -296,4 +296,11 @@
     <string name="active_call">Active call</string>
     <string name="call_muted">Muted</string>
     <string name="sms_preview_label">SMS</string>
+    <string name="prayer_window_badge">Prayer Window Active</string>
+    <string name="prayer_quick_reply_action">In Prayer — Quick Reply</string>
+    <string name="prayer_post_call_reply">Send Prayer Reply</string>
+    <string name="prayer_quick_reply_title">Prayer-Time Quick Reply</string>
+    <string name="prayer_quick_reply_desc">Show a calm prayer banner and 1-tap polite reply during prayer windows</string>
+    <string name="prayer_quick_reply_edit">Edit prayer reply message</string>
+    <string name="prayer_quick_reply_hint">Leave empty to use the default polite reply</string>
 </resources>
